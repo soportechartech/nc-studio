@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>NC Studio — Panel de Imágenes y Videos</title>
-  <link rel="stylesheet" href="/static/styles.css">
+  <link rel="stylesheet" href="/static/styles.css?v=2">
 </head>
 <body>
 
@@ -66,9 +66,10 @@
       <!-- LEFT CONTROLS -->
       <aside class="sidebar">
         <div class="subtabs">
-          <button class="subtab-btn active" data-subtab="pane-media" id="tabMediaLabel">📸 Fotos y Capas</button>
-          <button class="subtab-btn" data-subtab="pane-text">✍️ Textos</button>
-          <button class="subtab-btn" data-subtab="pane-style">🎨 Estilo / NC</button>
+          <button class="subtab-btn active" data-subtab="pane-media" id="tabMediaLabel">📸 Fotos</button>
+          <button class="subtab-btn" data-subtab="pane-text">✍️ Placa</button>
+          <button class="subtab-btn" data-subtab="pane-copy">📝 Copy</button>
+          <button class="subtab-btn" data-subtab="pane-style">🎨 Estilo</button>
         </div>
 
         <!-- PANE 1: MEDIA + OVERLAYS -->
@@ -333,7 +334,57 @@
           </div>
         </div>
 
-        <!-- PANE 3: STYLE / BRAND -->
+        <!-- PANE 3: COPY / DESCRIPTION + SIMILAR REWRITER -->
+        <div class="subpane" id="pane-copy">
+          <div class="box">
+            <div class="lbl">
+              <span>1. Descripción de Referencia</span>
+              <div style="display:flex; gap:5px;">
+                <button class="btn btn-ghost btn-sm" id="btnPasteRefCopy" type="button" style="padding:3px 7px;">📋 Pegar</button>
+                <button class="btn btn-ghost btn-sm" id="btnClearRefCopy" type="button" style="padding:3px 7px;">Limpiar</button>
+              </div>
+            </div>
+            <textarea id="refCopyInput" style="min-height:92px;" placeholder="Pegá acá una descripción de Facebook que te guste para crear una versión nueva y similar..."></textarea>
+
+            <div class="row-2">
+              <div>
+                <span class="micro-lbl">Estilo deseado</span>
+                <select id="copyTone">
+                  <option value="debate">🔥 Debate / Polémica</option>
+                  <option value="humor">😂 Humor / Sátira</option>
+                  <option value="reels">🎬 Corto (Reels)</option>
+                  <option value="noticias">🗞️ Estilo Noticiero</option>
+                </select>
+              </div>
+              <div style="display:flex; flex-direction:column; justify-content:center; gap:5px; padding-top:12px;">
+                <label class="chk-row"><input type="checkbox" id="copyUseHeadline"> Usar titular de mi placa</label>
+                <label class="chk-row"><input type="checkbox" id="copyAddSatire"> Aviso de sátira</label>
+              </div>
+            </div>
+
+            <button class="btn btn-primary" id="btnGenerateCopy" type="button" style="width:100%; padding:10px;">
+              ✨ Crear descripción similar
+            </button>
+          </div>
+
+          <div class="box">
+            <div class="lbl">
+              <span>2. Tu Descripción Lista para Subir</span>
+              <span id="copyEngineBadge" style="font-size:10px; color:#7DD3FC; text-transform:none;"></span>
+            </div>
+            <textarea id="finalCopyInput" style="min-height:135px;" placeholder="Acá aparece tu nueva descripción lista para copiar (o podés escribir/editar la tuya). También se guarda automáticamente en la Galería."></textarea>
+            <div class="caption-meta-row">
+              <span id="copyWordCount">0 palabras</span>
+              <span>Se guarda junto con tu imagen/video</span>
+            </div>
+            <div class="row-2">
+              <button class="btn btn-green btn-sm" id="btnCopyFinal" type="button" style="padding:9px;">📋 Copiar descripción</button>
+              <button class="btn btn-ghost btn-sm" id="btnRegenerateCopy" type="button" style="padding:9px;">🔄 Otra variante</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- PANE 4: STYLE / BRAND -->
         <div class="subpane" id="pane-style">
           <div class="box">
             <div class="lbl"><span>Logo y Marca de Agua</span></div>
@@ -407,12 +458,15 @@
       <!-- RIGHT STAGE -->
       <div class="stage">
         <div class="stage-bar">
-          <span id="stageHint">💡 Arrastrá las capas en la vista previa · <strong>Ctrl+V</strong> pega imágenes</span>
-          <button class="btn btn-ghost btn-sm" id="btnDeselect" type="button">Quitar selección</button>
+          <span id="stageHint">💡 Scroll libre en celular · Activá <strong>✋ Mover</strong> para arrastrar capas</span>
+          <div style="display:flex; gap:5px;">
+            <button class="btn btn-ghost btn-sm" id="btnTouchDragMode" type="button">✋ Mover: OFF</button>
+            <button class="btn btn-ghost btn-sm" id="btnDeselect" type="button">Soltar</button>
+          </div>
         </div>
 
         <div class="canvas-shell">
-          <canvas id="studioCanvas" class="preview-canvas" width="1080" height="1350"></canvas>
+          <canvas id="studioCanvas" class="preview-canvas" width="540" height="675"></canvas>
         </div>
 
         <!-- VIDEO TRANSPORT BAR -->
@@ -484,6 +538,6 @@
 <video id="sourceVideo" playsinline muted crossOrigin="anonymous" class="hidden"></video>
 <div class="toast" id="toast"></div>
 
-<script src="/static/app.js"></script>
+<script src="/static/app.js?v=2"></script>
 </body>
 </html>

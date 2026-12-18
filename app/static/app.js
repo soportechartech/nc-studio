@@ -3,6 +3,11 @@ const canvas = $('studioCanvas');
 const ctx = canvas.getContext('2d');
 const srcVideo = $('sourceVideo');
 
+// Offscreen full-HD canvas used ONLY for downloads, gallery saves, and FFmpeg overlays
+const exportCanvas = document.createElement('canvas');
+const exportCtx = exportCanvas.getContext('2d');
+const PREVIEW_SCALE = 0.5; // 540x675 or 540x960 in preview = 4x faster on mobile & netbooks!
+
 const state = {
   section: 'images',        // 'images' | 'videos' | 'gallery'
   videoAspect: '9:16',      // '9:16' (1080x1920) | '4:5' (1080x1350)
@@ -16,9 +21,12 @@ const state = {
   selectedId: null,
   pendingOverlayShape: 'circle',
   dragging: null,
+  touchDragMode: false,
   galleryItems: [],
   galleryFilter: 'all',
   rafId: null,
+  drawPending: false,
+  copySeed: 1,
 };
 
 let nextLayerId = 1;
@@ -35,11 +43,11 @@ const svgDotNC = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 220" 
 </svg>`;
 
 const imgNC = new Image();
-imgNC.onload = () => draw();
+imgNC.onload = () => scheduleDraw();
 imgNC.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svgNC);
 
 const imgDotNC = new Image();
-imgDotNC.onload = () => draw();
+imgDotNC.onload = () => scheduleDraw();
 imgDotNC.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svgDotNC);
 
 function toast(msg) {
@@ -47,22 +55,48 @@ function toast(msg) {
   el.textContent = msg;
   el.classList.add('show');
   clearTimeout(toast._t);
-  toast._t = setTimeout(() => el.classList.remove('show'), 2500);
+  toast._t = setTimeout(() => el.classList.remove('show'), 2400);
 }
 
-function getCanvasDims() {
+// Works reliably on both HTTPS and local/Tailscale HTTP!
+async function copyTextSafe(text) {
+  if (!text) return false;
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {}
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+function getLogicalDims() {
   if (state.section === 'videos' && state.videoAspect === '9:16') {
     return { W: 1080, H: 1920 };
   }
   return { W: 1080, H: 1350 };
 }
 
-function syncCanvasResolution() {
-  const { W, H } = getCanvasDims();
-  if (canvas.width !== W || canvas.height !== H) {
-    canvas.width = W;
-    canvas.height = H;
-  }
+function scheduleDraw() {
+  if (state.drawPending) return;
+  state.drawPending = true;
+  requestAnimationFrame(() => {
+    state.drawPending = false;
+    drawPreview();
+  });
 }
 
 // ---------------- AUTH FLOW ----------------
@@ -75,7 +109,7 @@ async function checkAuth() {
       $('loginScreen').classList.add('hidden');
       $('appShell').classList.remove('hidden');
       refreshGallery();
-      draw();
+      scheduleDraw();
     } else {
       $('loginScreen').classList.remove('hidden');
       $('appShell').classList.add('hidden');
@@ -117,8 +151,9 @@ $('btnLogout').onclick = async () => {
   await checkAuth();
 };
 
-// ---------------- SECTION NAVIGATION ----------------
+// ---------------- SECTION NAVIGATION (INSTANT, NON-BLOCKING) ----------------
 function switchSection(sec) {
+  if (state.section === sec && sec !== 'gallery') return;
   state.section = sec;
   document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.section === sec));
 
@@ -134,25 +169,28 @@ function switchSection(sec) {
   $('secEditor').classList.remove('hidden');
   const isVid = sec === 'videos';
 
-  $('tabMediaLabel').textContent = isVid ? '🎬 Video y Capas' : '📸 Fotos y Capas';
+  $('tabMediaLabel').textContent = isVid ? '🎬 Video' : '📸 Fotos';
   $('videoAspectBox').classList.toggle('hidden', !isVid);
   $('videoMediaBox').classList.toggle('hidden', !isVid);
   $('videoTransport').classList.toggle('hidden', !isVid);
   $('videoActionBar').classList.toggle('hidden', !isVid);
   $('imageMediaBox').classList.toggle('hidden', isVid);
   $('imageActionBar').classList.toggle('hidden', isVid);
+
   if (!isVid) {
     srcVideo.pause();
     $('renderResultBox').classList.add('hidden');
-  }
-
-  // Adjust comfortable split ratio for 9:16 vs 4:5
-  if (isVid && state.videoAspect === '9:16' && Number($('splitRatio').value) < 52) {
+  } else if (state.videoAspect === '9:16' && Number($('splitRatio').value) < 52) {
     $('splitRatio').value = 55;
   }
+
+  // Auto-suggest shorter tone when switching to Videos
+  if (isVid && $('copyTone').value === 'debate' && !$('finalCopyInput').value.trim()) {
+    $('copyTone').value = 'reels';
+  }
+
   syncRangeLabels();
-  syncCanvasResolution();
-  draw();
+  scheduleDraw();
 }
 
 document.querySelectorAll('.nav-btn').forEach(btn => {
@@ -174,13 +212,12 @@ document.querySelectorAll('.aspect-btn').forEach(btn => {
     document.querySelectorAll('.aspect-btn').forEach(b => b.classList.toggle('active', b.dataset.aspect === state.videoAspect));
     $('splitRatio').value = state.videoAspect === '9:16' ? 55 : 50;
     syncRangeLabels();
-    syncCanvasResolution();
-    draw();
+    scheduleDraw();
   };
 });
 
-// ---------------- DRAWING ENGINE (SHARED BY IMAGE + VIDEO PREVIEW + OVERLAY PNG) ----------------
-function drawCoverMedia(media, mediaW, mediaH, x, y, w, h, zoomPct, panXPct, panYPct, filterStr = 'none') {
+// ---------------- DRAWING ENGINE (DUAL-RES: FAST 50% PREVIEW / 100% HD EXPORT) ----------------
+function drawCoverMedia(c, media, mediaW, mediaH, x, y, w, h, zoomPct, panXPct, panYPct, filterStr) {
   const mRatio = mediaW / mediaH;
   const bRatio = w / h;
   let drawW, drawH;
@@ -191,23 +228,22 @@ function drawCoverMedia(media, mediaW, mediaH, x, y, w, h, zoomPct, panXPct, pan
     drawW = w * (zoomPct / 100);
     drawH = drawW / mRatio;
   }
-  // Exact match to FFmpeg crop clamping!
   const availX = Math.max(0, (drawW - w) / 2);
   const availY = Math.max(0, (drawH - h) / 2);
   const ox = x + (w - drawW) / 2 + (panXPct / 100) * availX;
   const oy = y + (h - drawH) / 2 + (panYPct / 100) * availY;
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(x, y, w, h);
-  ctx.clip();
-  ctx.filter = filterStr;
-  ctx.drawImage(media, ox, oy, drawW, drawH);
-  ctx.filter = 'none';
-  ctx.restore();
+  c.save();
+  c.beginPath();
+  c.rect(x, y, w, h);
+  c.clip();
+  if (filterStr && filterStr !== 'none') c.filter = filterStr;
+  c.drawImage(media, ox, oy, drawW, drawH);
+  if (filterStr && filterStr !== 'none') c.filter = 'none';
+  c.restore();
 }
 
-function wrapSingleColorLines(text, maxWidth, fontStr) {
-  ctx.font = fontStr;
+function wrapSingleColorLines(c, text, maxWidth, fontStr) {
+  c.font = fontStr;
   const paragraphs = text.split('\n');
   const allLines = [];
   for (const para of paragraphs) {
@@ -216,7 +252,7 @@ function wrapSingleColorLines(text, maxWidth, fontStr) {
     let line = words[0];
     for (let i = 1; i < words.length; i++) {
       const test = line + ' ' + words[i];
-      if (ctx.measureText(test).width > maxWidth) {
+      if (c.measureText(test).width > maxWidth) {
         allLines.push(line);
         line = words[i];
       } else {
@@ -228,7 +264,7 @@ function wrapSingleColorLines(text, maxWidth, fontStr) {
   return allLines;
 }
 
-function drawInlineDualText(leadText, bodyText, x, y, maxWidth, fontSize, align, leadColor, allCaps) {
+function drawInlineDualText(c, leadText, bodyText, x, y, maxWidth, fontSize, align, leadColor, allCaps) {
   const lh = Math.round(fontSize * 1.28);
   const wLead = allCaps ? '900' : '700';
   const wBody = allCaps ? '900' : '600';
@@ -241,9 +277,9 @@ function drawInlineDualText(leadText, bodyText, x, y, maxWidth, fontSize, align,
 
   let lines = [], cur = [], curW = 0;
   for (const tok of tokens) {
-    ctx.font = `${tok.isLead ? wLead : wBody} ${fontSize}px "Open Sans", "Segoe UI", Roboto, Arial, sans-serif`;
-    const sp = cur.length ? ctx.measureText(' ').width : 0;
-    const ww = ctx.measureText(tok.word).width;
+    c.font = `${tok.isLead ? wLead : wBody} ${fontSize}px "Open Sans", "Segoe UI", Roboto, Arial, sans-serif`;
+    const sp = cur.length ? c.measureText(' ').width : 0;
+    const ww = c.measureText(tok.word).width;
     if (cur.length && curW + sp + ww > maxWidth) {
       lines.push({ items: cur, width: curW });
       cur = [tok]; curW = ww;
@@ -257,11 +293,11 @@ function drawInlineDualText(leadText, bodyText, x, y, maxWidth, fontSize, align,
   for (const ln of lines) {
     let cx = align === 'center' ? x + (maxWidth - ln.width) / 2 : x;
     ln.items.forEach((tok, idx) => {
-      ctx.font = `${tok.isLead ? wLead : wBody} ${fontSize}px "Open Sans", "Segoe UI", Roboto, Arial, sans-serif`;
-      if (idx > 0) cx += ctx.measureText(' ').width;
-      ctx.fillStyle = tok.isLead ? leadColor : '#FFFFFF';
-      ctx.fillText(tok.word, cx, cy);
-      cx += ctx.measureText(tok.word).width;
+      c.font = `${tok.isLead ? wLead : wBody} ${fontSize}px "Open Sans", "Segoe UI", Roboto, Arial, sans-serif`;
+      if (idx > 0) cx += c.measureText(' ').width;
+      c.fillStyle = tok.isLead ? leadColor : '#FFFFFF';
+      c.fillText(tok.word, cx, cy);
+      cx += c.measureText(tok.word).width;
     });
     cy += lh;
   }
@@ -269,17 +305,24 @@ function drawInlineDualText(leadText, bodyText, x, y, maxWidth, fontSize, align,
 }
 
 function getTopZoneHeight() {
-  const { H } = getCanvasDims();
+  const { H } = getLogicalDims();
   const splitPct = Number($('splitRatio').value);
-  return Math.round((H * (splitPct / 100)) / 2) * 2; // always even for FFmpeg
+  return Math.round((H * (splitPct / 100)) / 2) * 2;
 }
 
-function draw(opts = {}) {
+function renderToCanvas(targetCanvas, c, opts = {}) {
   const forExport = !!opts.forExport;
-  const transparentTop = !!opts.transparentTop; // true when exporting transparent PNG overlay for FFmpeg!
+  const transparentTop = !!opts.transparentTop;
+  const scale = forExport ? 1.0 : PREVIEW_SCALE;
 
-  syncCanvasResolution();
-  const { W, H } = getCanvasDims();
+  const { W, H } = getLogicalDims();
+  const targetW = Math.round(W * scale);
+  const targetH = Math.round(H * scale);
+  if (targetCanvas.width !== targetW || targetCanvas.height !== targetH) {
+    targetCanvas.width = targetW;
+    targetCanvas.height = targetH;
+  }
+
   const TOP_H = getTopZoneHeight();
   const PANEL_Y = TOP_H;
   const PANEL_H = H - TOP_H;
@@ -287,102 +330,111 @@ function draw(opts = {}) {
   const accentColor = $('accentColor').value;
   const isReels916 = state.section === 'videos' && state.videoAspect === '9:16';
 
-  ctx.clearRect(0, 0, W, H);
+  c.save();
+  c.setTransform(scale, 0, 0, scale, 0, 0);
+  c.clearRect(0, 0, W, H);
 
-  // 1. TOP ZONE (Photo or Video frame — left transparent when generating FFmpeg overlay PNG!)
+  // 1. TOP ZONE (Photo or Video)
   if (!transparentTop) {
     if (state.section === 'videos') {
       if (state.videoLoaded && srcVideo.videoWidth > 0) {
         drawCoverMedia(
-          srcVideo, srcVideo.videoWidth, srcVideo.videoHeight,
+          c, srcVideo, srcVideo.videoWidth, srcVideo.videoHeight,
           0, 0, W, TOP_H,
-          Number($('vidZoom').value), Number($('vidPanX').value), Number($('vidPanY').value)
+          Number($('vidZoom').value), Number($('vidPanX').value), Number($('vidPanY').value), 'none'
         );
       } else {
-        const grad = ctx.createLinearGradient(0, 0, W, TOP_H);
+        const grad = c.createLinearGradient(0, 0, W, TOP_H);
         grad.addColorStop(0, '#1B2D5F'); grad.addColorStop(1, '#08122B');
-        ctx.fillStyle = grad; ctx.fillRect(0, 0, W, TOP_H);
-        ctx.fillStyle = 'rgba(255,255,255,0.38)';
-        ctx.font = '800 34px "Segoe UI", Roboto, sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillText('🎬 Cargá un video (MP4 / MOV)', W / 2, TOP_H / 2 - 12);
-        ctx.font = '500 22px "Segoe UI", Roboto, sans-serif';
-        ctx.fillStyle = 'rgba(148,163,184,0.8)';
-        ctx.fillText('Se reproducirá en vivo dentro de esta plantilla', W / 2, TOP_H / 2 + 30);
-        ctx.textAlign = 'left';
+        c.fillStyle = grad; c.fillRect(0, 0, W, TOP_H);
+        c.fillStyle = 'rgba(255,255,255,0.4)';
+        c.font = '800 34px "Segoe UI", Roboto, sans-serif';
+        c.textAlign = 'center';
+        c.fillText('🎬 Cargá un video (MP4 / MOV)', W / 2, TOP_H / 2 - 12);
+        c.font = '500 22px "Segoe UI", Roboto, sans-serif';
+        c.fillStyle = 'rgba(148,163,184,0.8)';
+        c.fillText('Vista previa rápida en vivo dentro de tu plantilla', W / 2, TOP_H / 2 + 30);
+        c.textAlign = 'left';
       }
     } else {
-      const imgFilter = `brightness(${$('imgBright').value}%) contrast(${$('imgContrast').value}%) saturate(${$('imgSat').value}%)`;
+      // ONLY apply CSS filter when user actually modified it (huge mobile speedup!)
+      const bVal = Number($('imgBright').value);
+      const cVal = Number($('imgContrast').value);
+      const sVal = Number($('imgSat').value);
+      const imgFilter = (bVal === 100 && cVal === 100 && sVal === 100)
+        ? 'none'
+        : `brightness(${bVal}%) contrast(${cVal}%) saturate(${sVal}%)`;
+
       if ($('bgMode').value === 'split') {
         const half = W / 2;
         if (state.bg1) {
-          drawCoverMedia(state.bg1, state.bg1.width, state.bg1.height, 0, 0, half, TOP_H, Number($('bg1Zoom').value), Number($('bg1X').value), Number($('bg1Y').value), imgFilter);
+          drawCoverMedia(c, state.bg1, state.bg1.width, state.bg1.height, 0, 0, half, TOP_H, Number($('bg1Zoom').value), Number($('bg1X').value), Number($('bg1Y').value), imgFilter);
         } else {
-          ctx.fillStyle = '#12224A'; ctx.fillRect(0, 0, half, TOP_H);
-          ctx.fillStyle = 'rgba(255,255,255,0.34)'; ctx.font = '700 28px Roboto, sans-serif'; ctx.textAlign = 'center';
-          ctx.fillText('Foto Izquierda', half / 2, TOP_H / 2); ctx.textAlign = 'left';
+          c.fillStyle = '#12224A'; c.fillRect(0, 0, half, TOP_H);
+          c.fillStyle = 'rgba(255,255,255,0.34)'; c.font = '700 28px Roboto, sans-serif'; c.textAlign = 'center';
+          c.fillText('Foto Izquierda', half / 2, TOP_H / 2); c.textAlign = 'left';
         }
         if (state.bg2) {
-          drawCoverMedia(state.bg2, state.bg2.width, state.bg2.height, half, 0, half, TOP_H, Number($('bg2Zoom').value), Number($('bg2X').value), Number($('bg2Y').value), imgFilter);
+          drawCoverMedia(c, state.bg2, state.bg2.width, state.bg2.height, half, 0, half, TOP_H, Number($('bg2Zoom').value), Number($('bg2X').value), Number($('bg2Y').value), imgFilter);
         } else {
-          ctx.fillStyle = '#0B1736'; ctx.fillRect(half, 0, half, TOP_H);
-          ctx.fillStyle = 'rgba(255,255,255,0.34)'; ctx.font = '700 28px Roboto, sans-serif'; ctx.textAlign = 'center';
-          ctx.fillText('Foto Derecha', half + half / 2, TOP_H / 2); ctx.textAlign = 'left';
+          c.fillStyle = '#0B1736'; c.fillRect(half, 0, half, TOP_H);
+          c.fillStyle = 'rgba(255,255,255,0.34)'; c.font = '700 28px Roboto, sans-serif'; c.textAlign = 'center';
+          c.fillText('Foto Derecha', half + half / 2, TOP_H / 2); c.textAlign = 'left';
         }
-        ctx.fillStyle = '#FFFFFF';
-        ctx.fillRect(half - 3, 0, 6, TOP_H);
+        c.fillStyle = '#FFFFFF';
+        c.fillRect(half - 3, 0, 6, TOP_H);
       } else {
         if (state.bg1) {
-          drawCoverMedia(state.bg1, state.bg1.width, state.bg1.height, 0, 0, W, TOP_H, Number($('bg1Zoom').value), Number($('bg1X').value), Number($('bg1Y').value), imgFilter);
+          drawCoverMedia(c, state.bg1, state.bg1.width, state.bg1.height, 0, 0, W, TOP_H, Number($('bg1Zoom').value), Number($('bg1X').value), Number($('bg1Y').value), imgFilter);
         } else {
-          const grad = ctx.createLinearGradient(0, 0, W, TOP_H);
+          const grad = c.createLinearGradient(0, 0, W, TOP_H);
           grad.addColorStop(0, '#162C5E'); grad.addColorStop(1, '#09142F');
-          ctx.fillStyle = grad; ctx.fillRect(0, 0, W, TOP_H);
-          ctx.fillStyle = 'rgba(255,255,255,0.34)';
-          ctx.font = '700 32px "Segoe UI", Roboto, sans-serif';
-          ctx.textAlign = 'center';
-          ctx.fillText('📷 Cargá o pegá (Ctrl+V) tu foto principal', W / 2, TOP_H / 2 - 10);
-          ctx.font = '500 22px "Segoe UI", Roboto, sans-serif';
-          ctx.fillStyle = 'rgba(148,163,184,0.75)';
-          ctx.fillText('Luego sumá círculos o PNGs encima en “Fotos y Capas”', W / 2, TOP_H / 2 + 32);
-          ctx.textAlign = 'left';
+          c.fillStyle = grad; c.fillRect(0, 0, W, TOP_H);
+          c.fillStyle = 'rgba(255,255,255,0.34)';
+          c.font = '700 32px "Segoe UI", Roboto, sans-serif';
+          c.textAlign = 'center';
+          c.fillText('📷 Cargá o pegá (Ctrl+V) tu foto principal', W / 2, TOP_H / 2 - 10);
+          c.font = '500 22px "Segoe UI", Roboto, sans-serif';
+          c.fillStyle = 'rgba(148,163,184,0.75)';
+          c.fillText('Luego sumá círculos o PNGs encima en “Fotos”', W / 2, TOP_H / 2 + 32);
+          c.textAlign = 'left';
         }
       }
     }
   }
 
   // 2. BOTTOM OPAQUE PANEL
-  ctx.fillStyle = panelColor;
-  ctx.fillRect(0, PANEL_Y, W, PANEL_H);
+  c.fillStyle = panelColor;
+  c.fillRect(0, PANEL_Y, W, PANEL_H);
 
   // 3. GIANT TRANSLUCENT WATERMARK BEHIND TEXT
   if ($('bgWatermark').checked) {
     const wmImg = ($('logoStyle').value === 'custom' && state.customLogo) ? state.customLogo : imgNC;
     if (wmImg && wmImg.complete) {
-      ctx.save();
-      ctx.globalAlpha = Number($('wmOpacity').value) / 100;
+      c.save();
+      c.globalAlpha = Number($('wmOpacity').value) / 100;
       const wmW = 490;
       const wmH = wmW * (wmImg.height / wmImg.width);
       const bottomMargin = isReels916 ? 250 : 96;
-      ctx.drawImage(wmImg, W - wmW - 22, PANEL_Y + PANEL_H - wmH - bottomMargin, wmW, wmH);
-      ctx.restore();
+      c.drawImage(wmImg, W - wmW - 22, PANEL_Y + PANEL_H - wmH - bottomMargin, wmW, wmH);
+      c.restore();
     }
   }
 
   // 4. L-BORDER (TN) & 45-DEG CORNER TRIANGLE
   if ($('showLBorder').checked) {
-    ctx.fillStyle = accentColor;
-    ctx.fillRect(0, PANEL_Y, 9, PANEL_H);
-    ctx.fillRect(0, H - 9, W, 9);
+    c.fillStyle = accentColor;
+    c.fillRect(0, PANEL_Y, 9, PANEL_H);
+    c.fillRect(0, H - 9, W, 9);
   }
   if ($('showTriangle').checked) {
-    ctx.beginPath();
-    ctx.moveTo(0, PANEL_Y);
-    ctx.lineTo(54, PANEL_Y);
-    ctx.lineTo(0, PANEL_Y + 54);
-    ctx.closePath();
-    ctx.fillStyle = accentColor;
-    ctx.fill();
+    c.beginPath();
+    c.moveTo(0, PANEL_Y);
+    c.lineTo(54, PANEL_Y);
+    c.lineTo(0, PANEL_Y + 54);
+    c.closePath();
+    c.fillStyle = accentColor;
+    c.fill();
   }
 
   // 5. HEADLINE TEXT
@@ -399,20 +451,20 @@ function draw(opts = {}) {
   const maxW = W - padX * 2 - (isReels916 ? 40 : 0);
   const reelsBottomSafe = isReels916 ? 235 : 0;
 
-  ctx.textBaseline = 'alphabetic';
+  c.textBaseline = 'alphabetic';
   let textBottomY = PANEL_Y + 260;
 
   if (layout === 'inline') {
     const startY = PANEL_Y + 114 + offsetY;
-    textBottomY = drawInlineDualText(kickerRaw, bodyRaw, padX, startY, maxW, bodySz, align, kickerCol, allCaps);
+    textBottomY = drawInlineDualText(c, kickerRaw, bodyRaw, padX, startY, maxW, bodySz, align, kickerCol, allCaps);
   } else {
     const kickerText = allCaps ? kickerRaw.toUpperCase() : kickerRaw;
     const bodyText = allCaps ? bodyRaw.toUpperCase() : bodyRaw;
     const kFont = `${allCaps ? '900' : '600'} ${kickerSz}px "Open Sans", "Segoe UI", Roboto, Arial, sans-serif`;
     const bFont = `${allCaps ? '900' : '500'} ${bodySz}px "Open Sans", "Segoe UI", Roboto, Arial, sans-serif`;
 
-    const kLines = kickerText.trim() ? wrapSingleColorLines(kickerText, maxW, kFont) : [];
-    const bLines = bodyText.trim() ? wrapSingleColorLines(bodyText, maxW, bFont) : [];
+    const kLines = kickerText.trim() ? wrapSingleColorLines(c, kickerText, maxW, kFont) : [];
+    const bLines = bodyText.trim() ? wrapSingleColorLines(c, bodyText, maxW, bFont) : [];
 
     const kLH = Math.round(kickerSz * 1.2);
     const bLH = Math.round(bodySz * 1.25);
@@ -422,24 +474,24 @@ function draw(opts = {}) {
     const availH = Math.max(200, PANEL_H - dividerReserve);
 
     let curY = PANEL_Y + Math.max(76, (availH - totalH) / 2 + kickerSz * 0.78) + offsetY;
-    ctx.textAlign = align === 'center' ? 'center' : 'left';
+    c.textAlign = align === 'center' ? 'center' : 'left';
     const textX = align === 'center' ? W / 2 : padX;
 
-    ctx.font = kFont;
-    ctx.fillStyle = kickerCol;
+    c.font = kFont;
+    c.fillStyle = kickerCol;
     for (const ln of kLines) {
-      ctx.fillText(ln, textX, curY);
+      c.fillText(ln, textX, curY);
       curY += kLH;
     }
     if (kLines.length && bLines.length) curY += gap;
 
-    ctx.font = bFont;
-    ctx.fillStyle = '#FFFFFF';
+    c.font = bFont;
+    c.fillStyle = '#FFFFFF';
     for (const ln of bLines) {
-      ctx.fillText(ln, textX, curY);
+      c.fillText(ln, textX, curY);
       curY += bLH;
     }
-    ctx.textAlign = 'left';
+    c.textAlign = 'left';
     textBottomY = curY;
   }
 
@@ -447,10 +499,10 @@ function draw(opts = {}) {
   if ($('showDivider').checked) {
     const minBottom = isReels916 ? H - 255 : H - 96;
     const lineY = Math.min(Math.max(textBottomY + 42, minBottom - 36), minBottom);
-    ctx.fillStyle = '#3F76BD';
-    ctx.fillRect(58, lineY, 378, 3);
-    ctx.fillStyle = '#1D2D53';
-    ctx.fillRect(58 + 378, lineY, 175, 3);
+    c.fillStyle = '#3F76BD';
+    c.fillRect(58, lineY, 378, 3);
+    c.fillStyle = '#1D2D53';
+    c.fillRect(58 + 378, lineY, 175, 3);
   }
 
   // 7. FLOATING BRAND LOGO OVER TOP ZONE
@@ -468,12 +520,14 @@ function draw(opts = {}) {
     let lx = 36, ly = topSafe;
     if (pos === 'tr') { lx = W - lw - 36; ly = topSafe; }
     else if (pos === 'bl') { lx = 36; ly = TOP_H - lh - 26; }
-    ctx.save();
-    ctx.shadowColor = 'rgba(0,0,0,0.5)';
-    ctx.shadowBlur = 14;
-    ctx.shadowOffsetY = 4;
-    ctx.drawImage(activeLogo, lx, ly, lw, lh);
-    ctx.restore();
+    c.save();
+    if (forExport) {
+      c.shadowColor = 'rgba(0,0,0,0.5)';
+      c.shadowBlur = 14;
+      c.shadowOffsetY = 4;
+    }
+    c.drawImage(activeLogo, lx, ly, lw, lh);
+    c.restore();
   }
 
   // 8. OPTIONAL SUBTLE SATIRE PILL
@@ -481,119 +535,135 @@ function draw(opts = {}) {
     const bw = 204, bh = 40;
     const bx = $('logoPos').value === 'tr' ? 36 : W - bw - 34;
     const by = isReels916 ? 94 : 32;
-    ctx.save();
-    ctx.fillStyle = 'rgba(3, 10, 28, 0.82)';
-    ctx.strokeStyle = '#38BDF8';
-    ctx.lineWidth = 2.5;
-    ctx.beginPath();
-    ctx.roundRect(bx, by, bw, bh, 20);
-    ctx.fill();
-    ctx.stroke();
-    ctx.fillStyle = '#7DD3FC';
-    ctx.font = '800 18px Roboto, Arial, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText('HUMOR · SÁTIRA', bx + bw / 2, by + 26);
-    ctx.textAlign = 'left';
-    ctx.restore();
+    c.save();
+    c.fillStyle = 'rgba(3, 10, 28, 0.82)';
+    c.strokeStyle = '#38BDF8';
+    c.lineWidth = 2.5;
+    c.beginPath();
+    c.roundRect(bx, by, bw, bh, 20);
+    c.fill();
+    c.stroke();
+    c.fillStyle = '#7DD3FC';
+    c.font = '800 18px Roboto, Arial, sans-serif';
+    c.textAlign = 'center';
+    c.fillText('HUMOR · SÁTIRA', bx + bw / 2, by + 26);
+    c.textAlign = 'left';
+    c.restore();
   }
 
-  // 9. DRAGGABLE OVERLAY LAYERS (Circles / Rounded / Free PNGs)
+  // 9. DRAGGABLE OVERLAY LAYERS
   for (const ov of state.overlays) {
     if (!ov.img) continue;
-    ctx.save();
-    ctx.translate(ov.x, ov.y);
-    ctx.rotate((ov.rot * Math.PI) / 180);
+    c.save();
+    c.translate(ov.x, ov.y);
+    c.rotate((ov.rot * Math.PI) / 180);
 
     if (ov.shape === 'circle') {
       const r = ov.size / 2;
-      ctx.save();
-      ctx.shadowColor = 'rgba(0,0,0,0.6)';
-      ctx.shadowBlur = 24;
-      ctx.shadowOffsetY = 6;
-      ctx.beginPath();
-      ctx.arc(0, 0, r + ov.borderW, 0, Math.PI * 2);
-      ctx.fillStyle = ov.borderW > 0 ? ov.borderColor : 'rgba(0,0,0,0.01)';
-      ctx.fill();
-      ctx.restore();
+      if (forExport) {
+        c.save();
+        c.shadowColor = 'rgba(0,0,0,0.6)';
+        c.shadowBlur = 24;
+        c.shadowOffsetY = 6;
+        c.beginPath();
+        c.arc(0, 0, r + ov.borderW, 0, Math.PI * 2);
+        c.fillStyle = ov.borderW > 0 ? ov.borderColor : 'rgba(0,0,0,0.01)';
+        c.fill();
+        c.restore();
+      } else if (ov.borderW > 0) {
+        c.beginPath();
+        c.arc(0, 0, r + ov.borderW, 0, Math.PI * 2);
+        c.fillStyle = ov.borderColor;
+        c.fill();
+      }
 
-      ctx.save();
-      ctx.beginPath();
-      ctx.arc(0, 0, r, 0, Math.PI * 2);
-      ctx.clip();
-      drawCoverMedia(ov.img, ov.img.width, ov.img.height, -r, -r, ov.size, ov.size, ov.zoom, ov.panX, ov.panY);
-      ctx.restore();
+      c.save();
+      c.beginPath();
+      c.arc(0, 0, r, 0, Math.PI * 2);
+      c.clip();
+      drawCoverMedia(c, ov.img, ov.img.width, ov.img.height, -r, -r, ov.size, ov.size, ov.zoom, ov.panX, ov.panY, 'none');
+      c.restore();
 
       if (ov.borderW > 0) {
-        ctx.beginPath();
-        ctx.arc(0, 0, r + ov.borderW / 2, 0, Math.PI * 2);
-        ctx.strokeStyle = ov.borderColor;
-        ctx.lineWidth = ov.borderW;
-        ctx.stroke();
+        c.beginPath();
+        c.arc(0, 0, r + ov.borderW / 2, 0, Math.PI * 2);
+        c.strokeStyle = ov.borderColor;
+        c.lineWidth = ov.borderW;
+        c.stroke();
       }
     } else if (ov.shape === 'rounded') {
       const w = ov.size;
       const h = ov.size * (ov.img.height / ov.img.width);
-      ctx.save();
-      ctx.shadowColor = 'rgba(0,0,0,0.58)';
-      ctx.shadowBlur = 22;
-      ctx.shadowOffsetY = 6;
-      ctx.beginPath();
-      ctx.roundRect(-w/2 - ov.borderW, -h/2 - ov.borderW, w + ov.borderW*2, h + ov.borderW*2, 24);
-      ctx.fillStyle = ov.borderW > 0 ? ov.borderColor : 'rgba(0,0,0,0.01)';
-      ctx.fill();
-      ctx.restore();
-
-      ctx.save();
-      ctx.beginPath();
-      ctx.roundRect(-w/2, -h/2, w, h, 20);
-      ctx.clip();
-      drawCoverMedia(ov.img, ov.img.width, ov.img.height, -w/2, -h/2, w, h, ov.zoom, ov.panX, ov.panY);
-      ctx.restore();
+      if (ov.borderW > 0) {
+        c.save();
+        if (forExport) { c.shadowColor = 'rgba(0,0,0,0.58)'; c.shadowBlur = 22; c.shadowOffsetY = 6; }
+        c.beginPath();
+        c.roundRect(-w/2 - ov.borderW, -h/2 - ov.borderW, w + ov.borderW*2, h + ov.borderW*2, 24);
+        c.fillStyle = ov.borderColor;
+        c.fill();
+        c.restore();
+      }
+      c.save();
+      c.beginPath();
+      c.roundRect(-w/2, -h/2, w, h, 20);
+      c.clip();
+      drawCoverMedia(c, ov.img, ov.img.width, ov.img.height, -w/2, -h/2, w, h, ov.zoom, ov.panX, ov.panY, 'none');
+      c.restore();
     } else {
       const w = ov.size;
       const h = ov.size * (ov.img.height / ov.img.width);
-      ctx.save();
-      ctx.shadowColor = 'rgba(0,0,0,0.45)';
-      ctx.shadowBlur = 16;
-      ctx.drawImage(ov.img, -w/2, -h/2, w, h);
-      ctx.restore();
+      c.save();
+      if (forExport) { c.shadowColor = 'rgba(0,0,0,0.45)'; c.shadowBlur = 16; }
+      c.drawImage(ov.img, -w/2, -h/2, w, h);
+      c.restore();
     }
 
     if (!forExport && ov.id === state.selectedId) {
       const bw = ov.size + ov.borderW * 2 + 12;
       const bh = (ov.shape === 'circle' ? ov.size : ov.size * (ov.img.height / ov.img.width)) + ov.borderW * 2 + 12;
-      ctx.strokeStyle = '#38BDF8';
-      ctx.lineWidth = 4;
-      ctx.setLineDash([12, 8]);
-      ctx.strokeRect(-bw/2, -bh/2, bw, bh);
-      ctx.setLineDash([]);
+      c.strokeStyle = '#38BDF8';
+      c.lineWidth = 4;
+      c.setLineDash([12, 8]);
+      c.strokeRect(-bw/2, -bh/2, bw, bh);
+      c.setLineDash([]);
     }
-    ctx.restore();
+    c.restore();
   }
 
-  // 10. REELS UI SAFE-ZONE GUIDE (Preview only, NEVER exported!)
+  // 10. REELS UI SAFE-ZONE GUIDE (Preview only, NEVER exported)
   if (!forExport && isReels916 && $('showReelsGuide').checked) {
-    ctx.save();
-    ctx.fillStyle = 'rgba(255, 46, 77, 0.14)';
-    ctx.fillRect(0, H - 220, W, 220);
-    ctx.fillRect(W - 115, H - 680, 115, 460);
-    ctx.strokeStyle = 'rgba(255, 61, 54, 0.75)';
-    ctx.lineWidth = 3;
-    ctx.setLineDash([10, 8]);
-    ctx.beginPath();
-    ctx.moveTo(0, H - 220); ctx.lineTo(W, H - 220);
-    ctx.stroke();
-    ctx.setLineDash([]);
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.75)';
-    ctx.font = '700 22px Roboto, sans-serif';
-    ctx.fillText('Zona UI de Facebook Reels (no se exporta)', 28, H - 178);
-    ctx.restore();
+    c.save();
+    c.fillStyle = 'rgba(255, 46, 77, 0.14)';
+    c.fillRect(0, H - 220, W, 220);
+    c.fillRect(W - 115, H - 680, 115, 460);
+    c.strokeStyle = 'rgba(255, 61, 54, 0.75)';
+    c.lineWidth = 3;
+    c.setLineDash([10, 8]);
+    c.beginPath();
+    c.moveTo(0, H - 220); c.lineTo(W, H - 220);
+    c.stroke();
+    c.setLineDash([]);
+    c.fillStyle = 'rgba(255, 255, 255, 0.75)';
+    c.font = '700 22px Roboto, sans-serif';
+    c.fillText('Zona UI de Facebook Reels (no se exporta)', 28, H - 178);
+    c.restore();
   }
+
+  c.restore();
+}
+
+function drawPreview() {
+  renderToCanvas(canvas, ctx, { forExport: false, transparentTop: false });
+}
+
+function renderExportCanvas(transparentTop = false) {
+  renderToCanvas(exportCanvas, exportCtx, { forExport: true, transparentTop });
+  return exportCanvas;
 }
 
 // ---------------- OVERLAY LAYER CRUD ----------------
 function addOverlay(img, name, shape = 'circle') {
-  const { W } = getCanvasDims();
+  const { W } = getLogicalDims();
   const TOP_H = getTopZoneHeight();
   const idx = state.overlays.length;
   const spots = [
@@ -620,8 +690,8 @@ function addOverlay(img, name, shape = 'circle') {
   state.overlays.push(ov);
   selectLayer(ov.id);
   renderLayerList();
-  draw();
-  toast('Capa agregada · Arrastrala en la vista previa');
+  scheduleDraw();
+  toast('Capa agregada');
 }
 
 function getSelectedLayer() {
@@ -649,7 +719,7 @@ function selectLayer(id) {
     $('ovRotVal').textContent = ov.rot + '°';
   }
   renderLayerList();
-  draw();
+  scheduleDraw();
 }
 
 function renderLayerList() {
@@ -673,6 +743,86 @@ function renderLayerList() {
   });
 }
 
+// ---------------- COPY / DESCRIPTION REWRITER ----------------
+function updateCopyWordCount() {
+  const txt = $('finalCopyInput').value.trim();
+  const words = txt ? txt.split(/\s+/).length : 0;
+  $('copyWordCount').textContent = `${words} ${words === 1 ? 'palabra' : 'palabras'}`;
+}
+
+async function runGenerateCopy(nextVariant = false) {
+  const ref = $('refCopyInput').value.trim();
+  const useHeadline = $('copyUseHeadline').checked;
+  const headline = `${$('kickerInput').value.trim()} ${$('bodyInput').value.trim()}`.trim();
+
+  if (!ref && !useHeadline) {
+    toast('Pegá una descripción de referencia (o marcá “Usar titular de mi placa”)');
+    return;
+  }
+  if (nextVariant) state.copySeed += 1;
+  else state.copySeed = Math.floor(Math.random() * 100000);
+
+  const btn = $('btnGenerateCopy');
+  const prevTxt = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = '⏳ Creando descripción similar…';
+  try {
+    const res = await fetch('/api/rewrite-caption', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        reference: ref,
+        tone: $('copyTone').value,
+        headline: useHeadline ? headline : '',
+        include_satire: $('copyAddSatire').checked,
+        seed: state.copySeed,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || 'No se pudo generar la descripción');
+    $('finalCopyInput').value = data.caption || '';
+    $('copyEngineBadge').textContent = data.engine === 'gemini' ? '✨ IA Gemini' : '⚡ Motor Local';
+    updateCopyWordCount();
+    toast('✅ Descripción similar lista');
+  } catch (err) {
+    toast('❌ ' + err.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = prevTxt;
+  }
+}
+
+$('btnGenerateCopy').onclick = () => runGenerateCopy(false);
+$('btnRegenerateCopy').onclick = () => runGenerateCopy(true);
+$('finalCopyInput').addEventListener('input', updateCopyWordCount);
+
+$('btnPasteRefCopy').onclick = async () => {
+  try {
+    if (navigator.clipboard && navigator.clipboard.readText) {
+      const txt = await navigator.clipboard.readText();
+      if (txt) {
+        $('refCopyInput').value = txt;
+        toast('Descripción pegada');
+        return;
+      }
+    }
+  } catch {}
+  $('refCopyInput').focus();
+  toast('Mantené presionado en el cuadro y tocá Pegar');
+};
+
+$('btnClearRefCopy').onclick = () => {
+  $('refCopyInput').value = '';
+  $('refCopyInput').focus();
+};
+
+$('btnCopyFinal').onclick = async () => {
+  const txt = $('finalCopyInput').value.trim();
+  if (!txt) return toast('Primero generá o escribí una descripción');
+  const ok = await copyTextSafe(txt);
+  toast(ok ? '📋 Descripción copiada al portapapeles' : 'Seleccioná el texto para copiar');
+};
+
 // ---------------- VIDEO PLAYBACK & PREVIEW LOOP ----------------
 function loadVideoFile(file) {
   state.videoFile = file;
@@ -690,9 +840,9 @@ function loadVideoFile(file) {
     $('vidScrub').max = state.videoDuration || 10;
     $('vidScrub').value = 0;
     srcVideo.currentTime = 0.05;
-    toast('Video cargado · Listo para previsualizar y renderizar');
+    toast('Video cargado');
   };
-  srcVideo.onseeked = () => draw();
+  srcVideo.onseeked = () => scheduleDraw();
 }
 
 function videoLoop() {
@@ -709,7 +859,7 @@ function videoLoop() {
   }
   $('vidScrub').value = srcVideo.currentTime;
   $('vidTimeText').textContent = `${srcVideo.currentTime.toFixed(1)}s / ${state.videoDuration.toFixed(1)}s`;
-  draw();
+  drawPreview();
   state.rafId = requestAnimationFrame(videoLoop);
 }
 
@@ -736,7 +886,7 @@ $('vidScrub').addEventListener('input', () => {
   if (!state.videoLoaded) return;
   srcVideo.currentTime = Number($('vidScrub').value);
   $('vidTimeText').textContent = `${srcVideo.currentTime.toFixed(1)}s / ${state.videoDuration.toFixed(1)}s`;
-  draw();
+  scheduleDraw();
 });
 
 document.querySelectorAll('[data-trim]').forEach(btn => {
@@ -750,27 +900,33 @@ document.querySelectorAll('[data-trim]').forEach(btn => {
     } else {
       $('vidEnd').value = Math.min(state.videoDuration, start + Number(val)).toFixed(1);
     }
-    toast(`Recorte ajustado: ${$('vidStart').value}s → ${$('vidEnd').value}s`);
+    toast(`Recorte: ${$('vidStart').value}s → ${$('vidEnd').value}s`);
   };
 });
 
-// ---------------- POINTER DRAG ON CANVAS ----------------
-function getCanvasCoords(e) {
-  const { W, H } = getCanvasDims();
+// ---------------- POINTER DRAG (MOBILE-FRIENDLY SCROLL FIRST!) ----------------
+$('btnTouchDragMode').onclick = () => {
+  state.touchDragMode = !state.touchDragMode;
+  canvas.classList.toggle('touch-drag-mode', state.touchDragMode);
+  $('btnTouchDragMode').classList.toggle('btn-active-toggle', state.touchDragMode);
+  $('btnTouchDragMode').textContent = state.touchDragMode ? '✋ Mover: ON' : '✋ Mover: OFF';
+  toast(state.touchDragMode ? 'Modo Mover activado (arrastrá capas/fondo)' : 'Scroll libre activado en celular');
+};
+
+function getLogicalCoords(e) {
+  const { W, H } = getLogicalDims();
   const rect = canvas.getBoundingClientRect();
-  const cx = e.touches ? e.touches[0].clientX : e.clientX;
-  const cy = e.touches ? e.touches[0].clientY : e.clientY;
-  return { x: (cx - rect.left) * (W / rect.width), y: (cy - rect.top) * (H / rect.height) };
+  return { x: (e.clientX - rect.left) * (W / rect.width), y: (e.clientY - rect.top) * (H / rect.height) };
 }
 
 function hitTestOverlay(px, py) {
   for (let i = state.overlays.length - 1; i >= 0; i--) {
     const ov = state.overlays[i];
-    const r = ov.size / 2 + ov.borderW + 10;
+    const r = ov.size / 2 + ov.borderW + 12;
     if (ov.shape === 'circle') {
       if (Math.hypot(px - ov.x, py - ov.y) <= r) return ov;
     } else {
-      const hh = (ov.size * (ov.img.height / ov.img.width)) / 2 + ov.borderW + 10;
+      const hh = (ov.size * (ov.img.height / ov.img.width)) / 2 + ov.borderW + 12;
       if (Math.abs(px - ov.x) <= r && Math.abs(py - ov.y) <= hh) return ov;
     }
   }
@@ -778,7 +934,16 @@ function hitTestOverlay(px, py) {
 }
 
 canvas.addEventListener('pointerdown', (e) => {
-  const pt = getCanvasCoords(e);
+  const isTouch = e.pointerType === 'touch';
+  // On mobile touch, allow normal vertical page scrolling unless "✋ Mover: ON" is active!
+  if (isTouch && !state.touchDragMode) {
+    const pt = getLogicalCoords(e);
+    const hit = hitTestOverlay(pt.x, pt.y);
+    if (hit) selectLayer(hit.id);
+    return;
+  }
+
+  const pt = getLogicalCoords(e);
   const hit = hitTestOverlay(pt.x, pt.y);
   if (hit) {
     selectLayer(hit.id);
@@ -800,50 +965,49 @@ canvas.addEventListener('pointerdown', (e) => {
 
 canvas.addEventListener('pointermove', (e) => {
   if (!state.dragging) return;
-  const pt = getCanvasCoords(e);
+  const pt = getLogicalCoords(e);
   const dx = pt.x - state.dragging.startX;
   const dy = pt.y - state.dragging.startY;
   if (state.dragging.type === 'overlay') {
     const ov = state.overlays.find(o => o.id === state.dragging.id);
-    if (ov) { ov.x = Math.round(state.dragging.origX + dx); ov.y = Math.round(state.dragging.origY + dy); draw(); }
+    if (ov) { ov.x = Math.round(state.dragging.origX + dx); ov.y = Math.round(state.dragging.origY + dy); scheduleDraw(); }
   } else if (state.dragging.type === 'bg1') {
     $('bg1X').value = Math.max(-100, Math.min(100, Math.round(state.dragging.origX + dx * 0.3)));
     $('bg1Y').value = Math.max(-100, Math.min(100, Math.round(state.dragging.origY + dy * 0.3)));
-    draw();
+    scheduleDraw();
   } else if (state.dragging.type === 'vid') {
     $('vidPanX').value = Math.max(-100, Math.min(100, Math.round(state.dragging.origX + dx * 0.3)));
     $('vidPanY').value = Math.max(-100, Math.min(100, Math.round(state.dragging.origY + dy * 0.3)));
-    draw();
+    scheduleDraw();
   }
 });
 canvas.addEventListener('pointerup', () => { state.dragging = null; });
 canvas.addEventListener('pointercancel', () => { state.dragging = null; });
 
-// ---------------- EXPORTS (IMAGE PNG, SAVE GALLERY, FFMPEG VIDEO MP4) ----------------
+// ---------------- EXPORTS (FULL-HD 1080x1350 / 1080x1920) ----------------
 $('btnDownloadImg').onclick = () => {
-  draw({ forExport: true });
+  const hd = renderExportCanvas(false);
   const a = document.createElement('a');
   a.download = `placa_nc_${Date.now().toString().slice(-5)}.png`;
-  a.href = canvas.toDataURL('image/png');
+  a.href = hd.toDataURL('image/png');
   a.click();
-  draw();
   toast('PNG 1080 × 1350 descargado');
 };
 
 $('btnSaveImgGallery').onclick = async () => {
   $('btnSaveImgGallery').disabled = true;
   try {
-    draw({ forExport: true });
-    const blob = await new Promise(res => canvas.toBlob(res, 'image/png'));
-    draw();
+    const hd = renderExportCanvas(false);
+    const blob = await new Promise(res => hd.toBlob(res, 'image/png'));
     const fd = new FormData();
     fd.append('image', blob, 'placa.png');
     fd.append('title', $('kickerInput').value || $('bodyInput').value.slice(0, 40) || 'Placa NC');
+    fd.append('caption', $('finalCopyInput').value.trim());
     fd.append('aspect', '4:5');
     const res = await fetch('/api/save-image', { method: 'POST', body: fd });
     if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || 'Error al guardar');
     await refreshGallery();
-    toast('✅ Imagen guardada en la Galería del servidor');
+    toast('✅ Imagen y descripción guardadas en Galería');
   } catch (err) {
     toast('❌ ' + err.message);
   } finally {
@@ -856,20 +1020,19 @@ $('btnRenderVideo').onclick = async () => {
   srcVideo.pause();
   const btn = $('btnRenderVideo');
   btn.disabled = true;
-  btn.textContent = '⏳ Renderizando MP4 con FFmpeg en el servidor…';
+  btn.textContent = '⏳ Renderizando MP4 con FFmpeg…';
   $('renderResultBox').classList.add('hidden');
 
   try {
-    // 1. Export exact transparent overlay PNG matching the preview pixel-for-pixel!
-    draw({ forExport: true, transparentTop: true });
-    const overlayBlob = await new Promise(res => canvas.toBlob(res, 'image/png'));
-    draw();
+    const hdOverlay = renderExportCanvas(true);
+    const overlayBlob = await new Promise(res => hdOverlay.toBlob(res, 'image/png'));
+    const { W, H } = getLogicalDims();
 
-    const { W, H } = getCanvasDims();
     const fd = new FormData();
     fd.append('video', state.videoFile);
     fd.append('overlay', overlayBlob, 'overlay.png');
     fd.append('title', $('kickerInput').value || $('bodyInput').value.slice(0, 40) || 'Video NC');
+    fd.append('caption', $('finalCopyInput').value.trim());
     fd.append('aspect', state.videoAspect);
     fd.append('width', String(W));
     fd.append('height', String(H));
@@ -918,7 +1081,7 @@ async function refreshGallery() {
     state.galleryItems = data.items || [];
     $('galleryBadge').textContent = String(state.galleryItems.length);
     $('galleryStats').textContent = `${state.galleryItems.length} archivos guardados · Espacio usado: ${fmtBytes(data.total_bytes || 0)}`;
-    renderGallery();
+    if (state.section === 'gallery') renderGallery();
   } catch {}
 }
 
@@ -939,6 +1102,7 @@ function renderGallery() {
     const badgeCls = it.type === 'video' ? 'vid' : 'img';
     const badgeTxt = it.type === 'video' ? `MP4 ${it.aspect} · ${it.duration || ''}s` : `PNG ${it.aspect}`;
     const dt = new Date(it.created_at).toLocaleString('es-AR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+    const hasCap = !!(it.caption && it.caption.trim());
 
     card.innerHTML = `
       <div class="gal-thumb-wrap">
@@ -948,13 +1112,22 @@ function renderGallery() {
       <div class="gal-body">
         <div class="gal-title" title="${it.title}">${it.title}</div>
         <div class="gal-meta">${fmtBytes(it.size_bytes)} · ${dt}</div>
+        ${hasCap ? `<div class="gal-caption-preview"><span>${it.caption.replace(/\s+/g, ' ').replace(/</g, '&lt;')}</span></div>` : ''}
         <div class="gal-actions">
-          <a class="btn btn-primary btn-sm" style="flex:1;" href="${dlUrl}" download="${it.filename}">⬇ Descargar</a>
+          <a class="btn btn-primary btn-sm" style="flex:1;" href="${dlUrl}" download="${it.filename}">⬇ Bajar</a>
+          ${hasCap ? `<button class="btn btn-green btn-sm btn-copy-gal" type="button" title="Copiar descripción">📋 Copy</button>` : ''}
           <button class="btn btn-danger btn-sm btn-del-gal" type="button">🗑</button>
         </div>
       </div>
     `;
     card.querySelector('.gal-thumb-wrap').onclick = () => openPreviewModal(it, fileUrl, dlUrl);
+    const copyBtn = card.querySelector('.btn-copy-gal');
+    if (copyBtn) {
+      copyBtn.onclick = async () => {
+        const ok = await copyTextSafe(it.caption);
+        toast(ok ? '📋 Descripción copiada' : 'No se pudo copiar');
+      };
+    }
     card.querySelector('.btn-del-gal').onclick = async () => {
       if (!confirm('¿Eliminar este archivo del servidor?')) return;
       await fetch(`/api/gallery/${encodeURIComponent(it.id)}`, { method: 'DELETE' });
@@ -969,9 +1142,13 @@ function openPreviewModal(it, fileUrl, dlUrl) {
   $('modalTitle').textContent = it.title;
   $('modalDownload').href = dlUrl;
   $('modalDownload').download = it.filename;
-  $('modalBody').innerHTML = it.type === 'video'
+  const mediaHtml = it.type === 'video'
     ? `<video class="modal-media" src="${fileUrl}" controls autoplay playsinline></video>`
     : `<img class="modal-media" src="${fileUrl}" alt="${it.title}">`;
+  const capHtml = it.caption
+    ? `<div style="margin-top:8px; background:#060E22; border:1px solid #1C3163; border-radius:8px; padding:8px 10px; font-size:12px; white-space:pre-wrap; max-height:140px; overflow-y:auto;">${it.caption.replace(/</g, '&lt;')}</div>`
+    : '';
+  $('modalBody').innerHTML = mediaHtml + capHtml;
   $('previewModal').classList.remove('hidden');
 }
 
@@ -1053,7 +1230,7 @@ function applyPreset(name) {
     $('logoScale').value = 170;
   }
   syncRangeLabels();
-  draw();
+  scheduleDraw();
 }
 
 function syncRangeLabels() {
@@ -1082,21 +1259,20 @@ function loadImgFile(file, cb) {
   r.readAsDataURL(file);
 }
 
-// File pickers & drag-drop
 $('dropBase1').onclick = () => $('inputBase1').click();
 $('dropBase1').ondragover = (e) => { e.preventDefault(); $('dropBase1').classList.add('drag'); };
 $('dropBase1').ondragleave = () => $('dropBase1').classList.remove('drag');
 $('dropBase1').ondrop = (e) => {
   e.preventDefault(); $('dropBase1').classList.remove('drag');
-  if (e.dataTransfer.files[0]) loadImgFile(e.dataTransfer.files[0], (img) => { state.bg1 = img; draw(); toast('Foto principal cargada'); });
+  if (e.dataTransfer.files[0]) loadImgFile(e.dataTransfer.files[0], (img) => { state.bg1 = img; scheduleDraw(); toast('Foto principal cargada'); });
 };
-$('inputBase1').onchange = (e) => { if (e.target.files[0]) loadImgFile(e.target.files[0], (img) => { state.bg1 = img; draw(); }); };
+$('inputBase1').onchange = (e) => { if (e.target.files[0]) loadImgFile(e.target.files[0], (img) => { state.bg1 = img; scheduleDraw(); }); };
 $('btnPickSplitL').onclick = () => $('inputBase1').click();
 $('btnPickSplitR').onclick = () => $('inputBase2').click();
-$('inputBase2').onchange = (e) => { if (e.target.files[0]) loadImgFile(e.target.files[0], (img) => { state.bg2 = img; draw(); }); };
+$('inputBase2').onchange = (e) => { if (e.target.files[0]) loadImgFile(e.target.files[0], (img) => { state.bg2 = img; scheduleDraw(); }); };
 $('bgMode').onchange = () => {
   $('bgSplitControls').classList.toggle('hidden', $('bgMode').value !== 'split');
-  draw();
+  scheduleDraw();
 };
 
 $('dropVideo').onclick = () => $('inputVideo').click();
@@ -1108,16 +1284,17 @@ $('dropVideo').ondrop = (e) => {
 };
 $('inputVideo').onchange = (e) => { if (e.target.files[0]) loadVideoFile(e.target.files[0]); };
 
-// Clipboard Ctrl+V paste
 window.addEventListener('paste', (e) => {
-  if (state.section === 'gallery') return;
+  // Ignore paste when user is typing inside an input/textarea (e.g. pasting a description!)
+  const tag = (document.activeElement?.tagName || '').toLowerCase();
+  if (tag === 'input' || tag === 'textarea' || state.section === 'gallery') return;
   const items = e.clipboardData?.items || [];
   for (const it of items) {
     if (it.type.startsWith('image/')) {
       const file = it.getAsFile();
       loadImgFile(file, (img) => {
         if (state.section === 'images' && !state.bg1) {
-          state.bg1 = img; draw(); toast('Foto principal pegada');
+          state.bg1 = img; scheduleDraw(); toast('Foto principal pegada');
         } else {
           addOverlay(img, 'Pegada (Ctrl+V)', 'circle');
         }
@@ -1127,7 +1304,6 @@ window.addEventListener('paste', (e) => {
   }
 });
 
-// Overlays
 $('btnAddCircle').onclick = () => { state.pendingOverlayShape = 'circle'; $('inputOverlay').click(); };
 $('btnAddFree').onclick = () => { state.pendingOverlayShape = 'free'; $('inputOverlay').click(); };
 $('inputOverlay').onchange = (e) => {
@@ -1155,7 +1331,7 @@ $('inputOverlay').onchange = (e) => {
     $('ovZoomVal').textContent = ov.zoom + '%';
     $('ovRotVal').textContent = ov.rot + '°';
     renderLayerList();
-    draw();
+    scheduleDraw();
   });
 });
 
@@ -1163,13 +1339,13 @@ document.querySelectorAll('[data-pos]').forEach(btn => {
   btn.onclick = () => {
     const ov = getSelectedLayer();
     if (!ov) return;
-    const { W } = getCanvasDims();
+    const { W } = getLogicalDims();
     const TOP_H = getTopZoneHeight();
     const pad = ov.size / 2 + 34;
     if (btn.dataset.pos === 'tr') { ov.x = W - pad; ov.y = pad + (state.section === 'videos' && state.videoAspect === '9:16' ? 60 : 0); }
     if (btn.dataset.pos === 'bl') { ov.x = pad; ov.y = TOP_H - pad + 18; }
     if (btn.dataset.pos === 'br') { ov.x = W - pad; ov.y = TOP_H - pad + 18; }
-    draw();
+    scheduleDraw();
   };
 });
 
@@ -1177,14 +1353,14 @@ $('btnLayerUp').onclick = () => {
   const i = state.overlays.findIndex(o => o.id === state.selectedId);
   if (i >= 0 && i < state.overlays.length - 1) {
     [state.overlays[i], state.overlays[i + 1]] = [state.overlays[i + 1], state.overlays[i]];
-    renderLayerList(); draw();
+    renderLayerList(); scheduleDraw();
   }
 };
 $('btnLayerDown').onclick = () => {
   const i = state.overlays.findIndex(o => o.id === state.selectedId);
   if (i > 0) {
     [state.overlays[i], state.overlays[i - 1]] = [state.overlays[i - 1], state.overlays[i]];
-    renderLayerList(); draw();
+    renderLayerList(); scheduleDraw();
   }
 };
 $('btnLayerDel').onclick = () => {
@@ -1195,15 +1371,15 @@ $('btnLayerDel').onclick = () => {
 $('btnDeselect').onclick = () => selectLayer(null);
 
 document.querySelectorAll('.preset-btn').forEach(b => { b.onclick = () => applyPreset(b.dataset.preset); });
-document.querySelectorAll('[data-kcol]').forEach(b => { b.onclick = () => { $('kickerColor').value = b.dataset.kcol; draw(); }; });
+document.querySelectorAll('[data-kcol]').forEach(b => { b.onclick = () => { $('kickerColor').value = b.dataset.kcol; scheduleDraw(); }; });
 
 $('logoStyle').onchange = () => {
   $('customLogoWrap').classList.toggle('hidden', $('logoStyle').value !== 'custom');
-  draw();
+  scheduleDraw();
 };
 $('btnPickCustomLogo').onclick = () => $('inputCustomLogo').click();
 $('inputCustomLogo').onchange = (e) => {
-  if (e.target.files[0]) loadImgFile(e.target.files[0], (img) => { state.customLogo = img; draw(); toast('Logo cargado'); });
+  if (e.target.files[0]) loadImgFile(e.target.files[0], (img) => { state.customLogo = img; scheduleDraw(); toast('Logo cargado'); });
 };
 
 [
@@ -1219,12 +1395,13 @@ $('inputCustomLogo').onchange = (e) => {
     syncRangeLabels();
     if (id === 'vidMute') srcVideo.muted = $('vidMute').checked;
     if (id === 'vidVolume') srcVideo.volume = Math.min(1, Number($('vidVolume').value) / 100);
-    draw();
+    scheduleDraw();
   });
-  $(id).addEventListener('change', () => { syncRangeLabels(); draw(); });
+  $(id).addEventListener('change', () => { syncRangeLabels(); scheduleDraw(); });
 });
 
 // Boot
 applyPreset('jn');
 renderLayerList();
+updateCopyWordCount();
 checkAuth();

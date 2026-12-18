@@ -19,6 +19,8 @@ from fastapi.staticfiles import StaticFiles
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from PIL import Image
 
+from app.captions import generate_similar_caption
+
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env")
 
@@ -156,12 +158,31 @@ async def health():
     return {"ok": True, "ffmpeg": ffmpeg_ok}
 
 
+# ---------------- CAPTION REWRITER ----------------
+@app.post("/api/rewrite-caption")
+async def rewrite_caption(request: Request, _user: str = Depends(require_auth)):
+    body = await request.json()
+    reference = str(body.get("reference", "")).strip()
+    tone = str(body.get("tone", "debate")).strip().lower()
+    headline = str(body.get("headline", "")).strip()
+    include_satire = bool(body.get("include_satire", False))
+    seed = int(body.get("seed", 0) or 0)
+    if not reference and not headline:
+        raise HTTPException(status_code=400, detail="Pegá una descripción de referencia o escribí un titular.")
+    result = await asyncio.to_thread(
+        generate_similar_caption,
+        reference, tone, headline, include_satire, seed,
+    )
+    return {"ok": True, **result}
+
+
 # ---------------- IMAGE SAVE TO GALLERY ----------------
 @app.post("/api/save-image")
 async def save_image(
     image: UploadFile = File(...),
     title: str = Form("Placa NC"),
     aspect: str = Form("4:5"),
+    caption: str = Form(""),
     _user: str = Depends(require_auth),
 ):
     raw = await image.read()
@@ -191,6 +212,7 @@ async def save_image(
         "id": item_id,
         "type": "image",
         "title": (title or "Placa NC").strip()[:80],
+        "caption": (caption or "").strip()[:2200],
         "aspect": aspect,
         "width": w,
         "height": h,
@@ -304,6 +326,7 @@ async def render_video(
     video: UploadFile = File(...),
     overlay: UploadFile = File(...),
     title: str = Form("Video NC"),
+    caption: str = Form(""),
     aspect: str = Form("9:16"),
     width: int = Form(1080),
     height: int = Form(1920),
@@ -362,6 +385,7 @@ async def render_video(
             "id": job_id,
             "type": "video",
             "title": (title or "Video NC").strip()[:80],
+            "caption": (caption or "").strip()[:2200],
             "aspect": aspect,
             "width": width,
             "height": height,
