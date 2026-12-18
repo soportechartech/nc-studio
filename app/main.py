@@ -21,9 +21,11 @@ from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from PIL import Image
 
 from app.auto_drafts import (
+    BROLL_DIR,
     CATEGORY_FEEDS,
     create_manual_draft,
     is_due_for_auto_run,
+    list_broll_clips,
     load_config as load_auto_config,
     load_drafts,
     run_auto_fetch,
@@ -531,10 +533,16 @@ async def add_manual_draft(request: Request, _user: str = Depends(require_auth))
     if len(text) < 8:
         raise HTTPException(status_code=400, detail="Escribí o pegá al menos una idea o titular breve.")
     cfg = load_auto_config()
-    tone = str(body.get("tone") or cfg.get("tone") or "debate")
+    tone = str(body.get("tone") or cfg.get("tone") or "humor")
     preset = str(body.get("preset") or cfg.get("preset") or "jn")
+    draft_type = str(body.get("draft_type") or ("video" if cfg.get("draft_format") == "video" else "image"))
+    video_aspect = str(body.get("video_aspect") or cfg.get("video_aspect") or "9:16")
+    is_satire = bool(body.get("is_satire", cfg.get("content_mode", "satire") != "news"))
     image_url = str(body.get("image_url") or "").strip()
-    draft = await asyncio.to_thread(create_manual_draft, text, tone, preset, image_url)
+    draft = await asyncio.to_thread(
+        create_manual_draft,
+        text, tone, preset, image_url, "Idea propia", draft_type, video_aspect, is_satire,
+    )
     return {"ok": True, "draft": draft}
 
 
@@ -545,9 +553,11 @@ async def update_auto_draft(draft_id: str, request: Request, _user: str = Depend
     target = None
     for d in drafts:
         if d.get("id") == draft_id:
-            for field in ("status", "kicker", "headline", "caption", "preset", "tone"):
+            for field in ("status", "kicker", "headline", "caption", "preset", "tone", "draft_type", "video_aspect", "broll_clip"):
                 if field in body and body[field] is not None:
                     d[field] = str(body[field]).strip()
+            if "is_satire" in body and body["is_satire"] is not None:
+                d["is_satire"] = bool(body["is_satire"])
             target = d
             break
     if not target:
@@ -580,6 +590,227 @@ async def clear_auto_drafts(request: Request, _user: str = Depends(require_auth)
         kept = [d for d in drafts if d.get("status") == "pending"]
     save_drafts(kept)
     return {"ok": True, "remaining": len(kept)}
+
+
+# ---------------- B-ROLL BANK & 1-TAP DRAFT VIDEO RENDER ----------------
+@app.get("/api/broll")
+async def get_broll_list(_user: str = Depends(require_auth)):
+    return {"clips": list_broll_clips()}
+
+
+@app.post("/api/broll")
+async def upload_broll_clip(
+    clip: UploadFile = File(...),
+    _user: str = Depends(require_auth),
+):
+    ext = Path(clip.filename or "clip.mp4").suffix.lower()
+    if ext not in {".mp4", ".mov", ".webm", ".mkv", ".m4v"}:
+        raise HTTPException(status_code=400, detail="Formato de video no soportado (usá MP4, MOV o WebM).")
+    stem = sanitize_slug(Path(clip.filename or "clip").stem, "clip")
+    fname = f"{stem}_{uuid.uuid4().hex[:6]}{ext}"
+    out_path = BROLL_DIR / fname
+    max_bytes = min(NC_MAX_VIDEO_MB, 120) * 1024 * 1024
+    written = 0
+    try:
+        with out_path.open("wb") as f:
+            while True:
+                chunk = await clip.read(1024 * 1024)
+                if not chunk:
+                    break
+                written += len(chunk)
+                if written > max_bytes:
+                    raise HTTPException(status_code=413, detail="El clip B-Roll supera el límite de 120 MB.")
+                f.write(chunk)
+        # Validate it has a real video stream
+        info = await asyncio.to_thread(probe_video_info, out_path)
+        return {"ok": True, "filename": fname, "size_bytes": written, "duration": round(info["duration"], 2)}
+    except HTTPException:
+        out_path.unlink(missing_ok=True)
+        raise
+    except Exception as exc:
+        out_path.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail=f"Clip inválido: {exc}")
+
+
+@app.get("/api/broll/{filename}")
+async def serve_broll_clip(filename: str, _user: str = Depends(require_auth)):
+    safe_name = Path(filename).name
+    target = BROLL_DIR / safe_name
+    if not target.exists():
+        raise HTTPException(status_code=404, detail="Clip no encontrado")
+    return FileResponse(target)
+
+
+@app.delete("/api/broll/{filename}")
+async def delete_broll_clip(filename: str, _user: str = Depends(require_auth)):
+    safe_name = Path(filename).name
+    target = BROLL_DIR / safe_name
+    if not target.exists():
+        raise HTTPException(status_code=404, detail="Clip no encontrado")
+    target.unlink(missing_ok=True)
+    return {"ok": True}
+
+
+def _run_ffmpeg_animated_reel(
+    overlay_in: Path,
+    bg_image_in: Optional[Path],
+    video_out: Path,
+    thumb_out: Path,
+    width: int,
+    height: int,
+    video_h: int,
+    duration_sec: float,
+) -> dict:
+    dur = max(4.0, min(15.0, float(duration_sec or 7.0)))
+    fps = 24
+    t0 = time.monotonic()
+
+    if bg_image_in and bg_image_in.exists():
+        # Smooth, netbook-friendly pan across the scaled photo inside the top video zone
+        overscan_w = int(width * 1.14)
+        overscan_h = int(video_h * 1.14)
+        fc = (
+            f"[0:v]scale={overscan_w}:{overscan_h}:force_original_aspect_ratio=increase,"
+            f"crop={width}:{video_h}:x='(iw-ow)*t/{dur:.2f}':y='(ih-oh)/2',fps={fps}[top];"
+            f"color=c=black:s={width}x{height}:r={fps}:d={dur:.2f}[base];"
+            f"[base][top]overlay=0:0:shortest=1[comp];"
+            f"[comp][1:v]overlay=0:0:format=auto,format=yuv420p[vout]"
+        )
+        cmd = [
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            "-loop", "1", "-t", f"{dur:.2f}", "-i", str(bg_image_in),
+            "-loop", "1", "-t", f"{dur:.2f}", "-i", str(overlay_in),
+            "-f", "lavfi", "-t", f"{dur:.2f}", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100",
+            "-filter_complex", fc,
+            "-map", "[vout]", "-map", "2:a",
+            "-c:v", "libx264", "-preset", NC_FFMPEG_PRESET, "-crf", NC_FFMPEG_CRF,
+            "-threads", NC_FFMPEG_THREADS, "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "96k",
+            "-movflags", "+faststart", "-shortest",
+            str(video_out),
+        ]
+    else:
+        # Animated dark broadcast studio background + moving progress accent bar
+        bar_y = max(0, video_h - 10)
+        fc = (
+            f"color=c=#0A1940:s={width}x{height}:r={fps}:d={dur:.2f},"
+            f"drawbox=x=0:y={bar_y}:w='trunc(iw*t/{dur:.2f})':h=10:color=#148BFF@0.95:t=fill[bg];"
+            f"[bg][0:v]overlay=0:0:format=auto,format=yuv420p[vout]"
+        )
+        cmd = [
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            "-loop", "1", "-t", f"{dur:.2f}", "-i", str(overlay_in),
+            "-f", "lavfi", "-t", f"{dur:.2f}", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100",
+            "-filter_complex", fc,
+            "-map", "[vout]", "-map", "1:a",
+            "-c:v", "libx264", "-preset", NC_FFMPEG_PRESET, "-crf", NC_FFMPEG_CRF,
+            "-threads", NC_FFMPEG_THREADS, "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "96k",
+            "-movflags", "+faststart", "-shortest",
+            str(video_out),
+        ]
+
+    res = subprocess.run(cmd, capture_output=True, text=True)
+    if res.returncode != 0:
+        raise RuntimeError(f"FFmpeg falló al renderizar el borrador de video: {res.stderr.strip()[:400]}")
+
+    elapsed = round(time.monotonic() - t0, 2)
+    thumb_cmd = [
+        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+        "-ss", f"{min(1.5, dur / 2):.2f}", "-i", str(video_out),
+        "-vframes", "1", "-vf", "scale=420:-2", "-q:v", "4",
+        str(thumb_out),
+    ]
+    subprocess.run(thumb_cmd, capture_output=True)
+    return {"duration": round(dur, 2), "render_seconds": elapsed}
+
+
+@app.post("/api/render-draft-video")
+async def render_draft_video(
+    overlay: UploadFile = File(...),
+    bg_image: Optional[UploadFile] = File(None),
+    broll_clip: str = Form(""),
+    title: str = Form("Video NC"),
+    caption: str = Form(""),
+    aspect: str = Form("9:16"),
+    width: int = Form(1080),
+    height: int = Form(1920),
+    video_h: int = Form(1056),
+    duration_sec: float = Form(7.0),
+    _user: str = Depends(require_auth),
+):
+    if shutil.which("ffmpeg") is None:
+        raise HTTPException(status_code=500, detail="FFmpeg no está instalado en el servidor.")
+
+    job_id = uuid.uuid4().hex[:10]
+    tmp_overlay = TMP_DIR / f"dov_{job_id}.png"
+    tmp_bg = TMP_DIR / f"dbg_{job_id}.jpg"
+    has_bg = False
+
+    try:
+        tmp_overlay.write_bytes(await overlay.read())
+        if bg_image is not None:
+            raw_bg = await bg_image.read()
+            if raw_bg:
+                tmp_bg.write_bytes(raw_bg)
+                has_bg = True
+
+        ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+        slug = sanitize_slug(title, "video_nc")
+        out_name = f"{ts}_{slug}_{job_id}.mp4"
+        thumb_name = f"thumb_{job_id}.jpg"
+        out_path = EXPORTS_DIR / out_name
+        thumb_path = EXPORTS_DIR / thumb_name
+
+        broll_path = None
+        if broll_clip.strip():
+            cand = BROLL_DIR / Path(broll_clip.strip()).name
+            if cand.exists() and cand.is_file():
+                broll_path = cand
+
+        async with render_semaphore:
+            if broll_path is not None:
+                info = await asyncio.to_thread(probe_video_info, broll_path)
+                end_s = min(info["duration"], max(4.0, min(15.0, float(duration_sec or 8.0))))
+                stats = await asyncio.to_thread(
+                    _run_ffmpeg_render,
+                    broll_path, tmp_overlay, out_path, thumb_path,
+                    width, height, video_h, 0.0, end_s,
+                    100.0, 0.0, 0.0, 100.0, False,
+                )
+            else:
+                stats = await asyncio.to_thread(
+                    _run_ffmpeg_animated_reel,
+                    tmp_overlay, tmp_bg if has_bg else None, out_path, thumb_path,
+                    width, height, video_h, duration_sec,
+                )
+
+        entry = {
+            "id": job_id,
+            "type": "video",
+            "title": (title or "Video NC").strip()[:80],
+            "caption": (caption or "").strip()[:2200],
+            "aspect": aspect,
+            "width": width,
+            "height": height,
+            "duration": stats["duration"],
+            "render_seconds": stats["render_seconds"],
+            "filename": out_name,
+            "thumb": thumb_name if thumb_path.exists() else "",
+            "size_bytes": out_path.stat().st_size,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+        items = load_gallery()
+        items.insert(0, entry)
+        save_gallery(items)
+        return {"ok": True, "item": entry}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+    finally:
+        tmp_overlay.unlink(missing_ok=True)
+        tmp_bg.unlink(missing_ok=True)
 
 
 @app.get("/api/proxy-image")

@@ -4,6 +4,7 @@ __pycache__/
 *.pyc
 data/exports/*
 data/tmp/*
+data/broll/*
 data/gallery.json
 data/drafts.json
 data/auto_config.json
@@ -11,3 +12,4 @@ data/auto_seen.json
 data/*.tmp
 !data/exports/.gitkeep
 !data/tmp/.gitkeep
+!data/broll/.gitkeep

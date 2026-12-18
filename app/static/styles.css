@@ -678,6 +678,52 @@ canvas.preview-canvas:active { cursor: grabbing; }
   border-color: #34D399;
   color: #FFFFFF;
 }
+.draft-pill.vid {
+  background: rgba(220,38,38,0.92);
+  border-color: #FCA5A5;
+  color: #FFFFFF;
+}
+.draft-pill.satire {
+  background: rgba(202,138,4,0.92);
+  border-color: #FDE047;
+  color: #090D16;
+}
+.broll-box {
+  border-top: 1px solid #182A54;
+  padding-top: 8px;
+  margin-top: 4px;
+}
+.broll-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.broll-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: #060E22;
+  border: 1px solid #1E3A70;
+  border-radius: 7px;
+  padding: 3px 8px;
+  font-size: 11px;
+  color: #CBD5E1;
+}
+.broll-item button {
+  background: transparent;
+  border: none;
+  color: #FCA5A5;
+  cursor: pointer;
+  font-weight: 900;
+  font-size: 11px;
+  padding: 0 2px;
+}
+.draft-media video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
 .draft-body {
   padding: 11px 12px;
   display: flex;

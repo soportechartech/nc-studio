@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>NC Studio — Panel de Imágenes y Videos</title>
-  <link rel="stylesheet" href="/static/styles.css?v=3">
+  <link rel="stylesheet" href="/static/styles.css?v=4">
 </head>
 <body>
 
@@ -502,15 +502,15 @@
       </div>
     </section>
 
-    <!-- ========== SECTION 3: AUTO DRAFTS (RSS NEWS + AUTO SCHEDULER) ========== -->
+    <!-- ========== SECTION 3: AUTO DRAFTS (SATIRE + RSS + VIDEO DRAFTS) ========== -->
     <section id="secAuto" class="hidden">
       <div class="auto-header">
         <div>
           <h2 style="font-size:18px; font-weight:900; color:#FFF;">⚡ Borradores Automáticos</h2>
-          <p id="autoStatusLine" style="font-size:12px; color:var(--muted); margin-top:2px;">Traé noticias de Argentina y armá placas + descripciones listas para aprobar.</p>
+          <p id="autoStatusLine" style="font-size:12px; color:var(--muted); margin-top:2px;">Generá placas y videos borrador (Humor/Sátira etiquetada o Noticias reales) listos para aprobar.</p>
         </div>
         <div style="display:flex; gap:7px; flex-wrap:wrap;">
-          <button class="btn btn-primary" id="btnRunAutoNow" type="button">⚡ Buscar noticias ahora</button>
+          <button class="btn btn-primary" id="btnRunAutoNow" type="button">⚡ Generar borradores ahora</button>
           <button class="btn btn-ghost" id="btnToggleAutoCfg" type="button">⚙️ Configurar</button>
         </div>
       </div>
@@ -520,14 +520,39 @@
         <div class="auto-cfg-grid">
           <div class="box">
             <div class="lbl">
-              <span>🤖 Piloto Automático en segundo plano</span>
+              <span>🤖 Piloto Automático y Modo</span>
               <label style="display:flex; align-items:center; gap:6px; text-transform:none; letter-spacing:0; color:#FFF; font-size:12px; cursor:pointer;">
                 <input type="checkbox" id="autoEnabled"> Activado
               </label>
             </div>
-            <div class="row-2">
+            <div>
+              <div style="font-size:11px; color:var(--muted); margin-bottom:4px;">Tipo de contenido</div>
+              <select id="autoContentMode">
+                <option value="satire" selected>🎭 Humor / Sátira cotidiana (etiquetado)</option>
+                <option value="mixed">🔀 Mixto (Humor/Sátira + Noticias reales)</option>
+                <option value="news">📰 Solo noticias reales (RSS Argentina)</option>
+              </select>
+            </div>
+            <div class="row-2" style="margin-top:4px;">
               <div>
-                <div style="font-size:11px; color:var(--muted); margin-bottom:4px;">Frecuencia</div>
+                <div style="font-size:11px; color:var(--muted); margin-bottom:4px;">Formato de borradores</div>
+                <select id="autoDraftFormat">
+                  <option value="mixed" selected>🔀 Placas + Videos</option>
+                  <option value="image">🖼️ Solo Placas (4:5)</option>
+                  <option value="video">🎬 Solo Videos (MP4)</option>
+                </select>
+              </div>
+              <div>
+                <div style="font-size:11px; color:var(--muted); margin-bottom:4px;">Tamaño de Video</div>
+                <select id="autoVideoAspect">
+                  <option value="9:16" selected>📱 Reels 9:16</option>
+                  <option value="4:5">🖼️ Feed 4:5</option>
+                </select>
+              </div>
+            </div>
+            <div class="row-2" style="margin-top:4px;">
+              <div>
+                <div style="font-size:11px; color:var(--muted); margin-bottom:4px;">Frecuencia piloto</div>
                 <select id="autoInterval">
                   <option value="1">Cada 1 hora</option>
                   <option value="2">Cada 2 horas</option>
@@ -559,26 +584,40 @@
               <div>
                 <div style="font-size:11px; color:var(--muted); margin-bottom:4px;">Tono de descripción</div>
                 <select id="autoTone">
+                  <option value="humor" selected>😂 Humor / Sátira</option>
                   <option value="debate">🔥 Debate / Viral</option>
-                  <option value="noticias">📢 Noticias / Actualidad</option>
-                  <option value="humor">😂 Humor / Irónico</option>
                   <option value="reels">🎬 Corto (Reels)</option>
+                  <option value="noticias">📢 Noticias / Actualidad</option>
                 </select>
               </div>
             </div>
           </div>
 
           <div class="box">
-            <div class="lbl"><span>📰 Fuentes y Temas de Argentina</span></div>
+            <div class="lbl"><span>📰 Temas, RSS y Clips Base para Videos</span></div>
             <div class="cat-chips" id="autoCatChips"></div>
             <div style="margin-top:4px;">
-              <div style="font-size:11px; color:var(--muted); margin-bottom:4px;">Temas o palabras clave extra (separados por coma)</div>
-              <input type="text" id="autoKeywords" placeholder="Ej: tránsito, alquileres, precios, Boca, clima">
+              <div style="font-size:11px; color:var(--muted); margin-bottom:4px;">Temas o palabras clave (ej: vecinos, mate, oficina, colectivo)</div>
+              <input type="text" id="autoKeywords" placeholder="Ej: vecinos, asado, colectivo, oficina, WhatsApp">
             </div>
             <div>
-              <div style="font-size:11px; color:var(--muted); margin-bottom:4px;">RSS propios opcionales (uno por línea)</div>
-              <textarea id="autoCustomFeeds" rows="2" style="min-height:46px; font-size:12px;" placeholder="https://sitio.com/rss"></textarea>
+              <div style="font-size:11px; color:var(--muted); margin-bottom:4px;">RSS propios opcionales (uno por línea, para modo Noticias/Mixto)</div>
+              <textarea id="autoCustomFeeds" rows="2" style="min-height:42px; font-size:12px;" placeholder="https://sitio.com/rss"></textarea>
             </div>
+
+            <!-- B-ROLL CLIPS BANK -->
+            <div class="broll-box">
+              <div class="lbl" style="margin-bottom:4px;">
+                <span>🎞️ Banco de clips para Videos (opcional)</span>
+                <button class="btn btn-ghost btn-sm" id="btnUploadBroll" type="button">+ Subir clip MP4</button>
+                <input type="file" id="inputBrollFile" accept="video/mp4,video/quicktime,video/webm,video/*" class="hidden">
+              </div>
+              <div id="brollList" class="broll-list"></div>
+              <div style="font-size:10.5px; color:var(--muted); margin-top:4px;">
+                Si subís clips cortos propios, los borradores de video los usan como fondo. Sin clips, FFmpeg genera un Reel animado de 7 s automáticamente.
+              </div>
+            </div>
+
             <div style="display:flex; gap:7px; margin-top:4px;">
               <button class="btn btn-green btn-sm" id="btnSaveAutoCfg" type="button" style="flex:1;">💾 Guardar configuración</button>
             </div>
@@ -587,9 +626,18 @@
 
         <!-- QUICK MANUAL IDEA -> DRAFT -->
         <div class="box" style="margin-top:10px;">
-          <div class="lbl"><span>💡 Armar borrador rápido desde una idea o titular propio</span></div>
+          <div class="lbl">
+            <span>💡 Armar borrador rápido desde una idea propia</span>
+            <label style="display:flex; align-items:center; gap:5px; text-transform:none; letter-spacing:0; color:#FDE047; font-size:11.5px; cursor:pointer;">
+              <input type="checkbox" id="quickIdeaSatire" checked> Etiqueta Humor / Sátira
+            </label>
+          </div>
           <div style="display:flex; gap:7px; flex-wrap:wrap;">
-            <input type="text" id="quickIdeaInput" style="flex:1; min-width:210px;" placeholder="Ej: Proponen cobrar multa a quienes escuchan música sin auriculares en el colectivo">
+            <input type="text" id="quickIdeaInput" style="flex:1; min-width:200px;" placeholder="Ej: Proponen multa simbólica al que llega tarde diciendo 'ya estoy saliendo'">
+            <select id="quickIdeaType" style="width:auto; min-width:118px;">
+              <option value="image">🖼️ Placa 4:5</option>
+              <option value="video">🎬 Video 9:16</option>
+            </select>
             <button class="btn btn-primary btn-sm" id="btnAddManualDraft" type="button">✨ Crear borrador</button>
           </div>
         </div>
@@ -599,6 +647,8 @@
       <div class="auto-toolbar">
         <div style="display:flex; gap:6px; flex-wrap:wrap;">
           <button class="btn btn-ghost btn-sm auto-filter active" data-afilter="pending" type="button">⏳ Pendientes</button>
+          <button class="btn btn-ghost btn-sm auto-filter" data-afilter="video" type="button">🎬 Videos</button>
+          <button class="btn btn-ghost btn-sm auto-filter" data-afilter="image" type="button">🖼️ Placas</button>
           <button class="btn btn-ghost btn-sm auto-filter" data-afilter="approved" type="button">✅ Aprobados</button>
           <button class="btn btn-ghost btn-sm auto-filter" data-afilter="all" type="button">Todos</button>
         </div>
@@ -648,6 +698,6 @@
 <video id="sourceVideo" playsinline muted crossOrigin="anonymous" class="hidden"></video>
 <div class="toast" id="toast"></div>
 
-<script src="/static/app.js?v=3"></script>
+<script src="/static/app.js?v=4"></script>
 </body>
 </html>

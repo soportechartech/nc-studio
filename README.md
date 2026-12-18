@@ -19,10 +19,11 @@ Panel web liviano para crear **placas 4:5 (`1080×1350`)** y **videos MP4 (`9:16
    - Pegá una descripción de referencia y tocá **✨ Crear descripción similar** para generar un copy nuevo en español rioplatense (limpia frases de *engagement bait* como "comentá SÍ" o "etiquetá" y ofrece tonos: *Debate / Viral*, *Humor / Sátira*, *Reels corto* y *Noticias*).
    - Funciona **100% offline** sin claves externas; opcionalmente podés cargar una clave gratuita `GEMINI_API_KEY` en `.env` para reescrituras aún más creativas.
    - El copy se guarda automáticamente junto a cada imagen/video en la **Galería** con botón **📋 Copy** en 1 toque.
-4. **⚡ Sección Auto (Borradores Automáticos + Piloto Automático):**
-   - Trae noticias y tendencias de Argentina mediante **feeds RSS públicos** (Sociedad & Viral, Portada, Economía, Política, Deportes, Espectáculos, palabras clave propias o tus propios RSS — **100% gratis, sin APIs pagas**).
-   - Arma borradores completos (foto, volanta, titular adaptado a la placa 4:5 y descripción viral sin *engagement bait*) al tocar **⚡ Buscar noticias ahora** o de forma automática cada 1 a 24 horas en segundo plano con el **🤖 Piloto Automático** en tu netbook.
-   - Aprobación en **1 toque** (**✅ Aprobar → Galería** genera la placa `1080×1350` + Copy directo en Galería), o **✏️ Editar** / **🎬 Video** para retocarlo en el editor.
+4. **⚡ Sección Auto (Borradores Automáticos de Placas y Videos):**
+   - Tres modos de contenido: **🎭 Humor / Sátira cotidiana (siempre etiquetada en placa y Copy)**, **📰 Noticias reales (RSS Argentina)** o **🔀 Mixto**, con palabras clave y RSS propios.
+   - Arma borradores tanto de **🖼️ Placas `4:5`** como de **🎬 Videos MP4 (`9:16` Reels / `4:5` Feed)** al instante o cada 1 a 24 horas en segundo plano con el **🤖 Piloto Automático**.
+   - Incluye un **🎞️ Banco de clips base (B-Roll)** opcional: si subís clips propios, los borradores de video los usan como fondo; si no subís ninguno, FFmpeg genera un Reel animado de 7 s automáticamente.
+   - Aprobación en **1 toque** (**✅ Aprobar → Galería** / **✅ Aprobar Video → Galería**) o **✏️ Editar / 🎬 En Videos** para personalizar antes de exportar.
 5. **📂 Galería:**
    - Historial con miniaturas, vista previa, copiado rápido del **Copy** y botón **Descargar** para bajar los PNG/MP4 directo al celular, más botón **Borrar** para liberar espacio.
 6. **🔒 Login privado:**

@@ -32,6 +32,7 @@ const state = {
   autoConfig: null,
   autoCatalog: [],
   autoSelectedCats: new Set(['sociedad', 'argentina', 'economia']),
+  brollClips: [],
 };
 
 let nextLayerId = 1;
@@ -1467,17 +1468,21 @@ function hydrateAutoConfigUI(cfg) {
   if (!cfg) return;
   state.autoConfig = cfg;
   $('autoEnabled').checked = !!cfg.enabled;
+  $('autoContentMode').value = cfg.content_mode || 'satire';
+  $('autoDraftFormat').value = cfg.draft_format || 'mixed';
+  $('autoVideoAspect').value = cfg.video_aspect || '9:16';
   $('autoInterval').value = String(cfg.interval_hours || 4);
   $('autoBatch').value = String(cfg.batch_size || 5);
   $('autoPreset').value = cfg.preset || 'jn';
-  $('autoTone').value = cfg.tone || 'debate';
+  $('autoTone').value = cfg.tone || 'humor';
   $('autoKeywords').value = cfg.keywords || '';
   $('autoCustomFeeds').value = cfg.custom_feeds || '';
   state.autoSelectedCats = new Set(cfg.categories && cfg.categories.length ? cfg.categories : ['sociedad', 'argentina']);
   renderAutoCatChips();
 
-  const statusParts = [];
-  statusParts.push(cfg.enabled ? `🤖 Piloto Automático ON (cada ${cfg.interval_hours}h)` : 'Piloto Automático apagado');
+  const modeLbl = { satire: '🎭 Humor/Sátira', mixed: '🔀 Mixto', news: '📰 Noticias' }[cfg.content_mode || 'satire'] || '🎭 Humor/Sátira';
+  const statusParts = [modeLbl];
+  statusParts.push(cfg.enabled ? `🤖 Piloto ON (cada ${cfg.interval_hours}h)` : 'Piloto apagado');
   if (cfg.last_run_summary) statusParts.push(cfg.last_run_summary);
   $('autoStatusLine').textContent = statusParts.join(' · ');
 }
@@ -1485,33 +1490,73 @@ function hydrateAutoConfigUI(cfg) {
 function readAutoConfigFromUI() {
   return {
     enabled: $('autoEnabled').checked,
+    content_mode: $('autoContentMode').value || 'satire',
+    draft_format: $('autoDraftFormat').value || 'mixed',
+    video_aspect: $('autoVideoAspect').value || '9:16',
     interval_hours: Number($('autoInterval').value) || 4,
     batch_size: Number($('autoBatch').value) || 5,
     preset: $('autoPreset').value || 'jn',
-    tone: $('autoTone').value || 'debate',
+    tone: $('autoTone').value || 'humor',
     categories: Array.from(state.autoSelectedCats),
     keywords: $('autoKeywords').value.trim(),
     custom_feeds: $('autoCustomFeeds').value.trim(),
   };
 }
 
+function renderBrollList() {
+  const box = $('brollList');
+  if (!box) return;
+  if (!state.brollClips.length) {
+    box.innerHTML = `<span style="font-size:11px; color:#64748B;">Sin clips subidos (se usa fondo animado automático de 7 s).</span>`;
+    return;
+  }
+  box.innerHTML = '';
+  for (const clip of state.brollClips) {
+    const el = document.createElement('span');
+    el.className = 'broll-item';
+    el.innerHTML = `<span>🎞️ ${escapeAttr(clip.filename)} (${fmtBytes(clip.size_bytes)})</span><button type="button" title="Eliminar clip">✕</button>`;
+    el.querySelector('button').onclick = async () => {
+      await fetch(`/api/broll/${encodeURIComponent(clip.filename)}`, { method: 'DELETE' });
+      await refreshBrollClips();
+      renderAutoDrafts();
+      toast('Clip eliminado');
+    };
+    box.appendChild(el);
+  }
+}
+
+async function refreshBrollClips() {
+  try {
+    const res = await fetch('/api/broll');
+    if (!res.ok) return;
+    const data = await res.json();
+    state.brollClips = data.clips || [];
+    renderBrollList();
+  } catch {}
+}
+
 async function loadAutoSection() {
   try {
-    const [cfgRes, drRes] = await Promise.all([
+    const [cfgRes, drRes, brRes] = await Promise.all([
       fetch('/api/auto/config'),
       fetch('/api/auto/drafts'),
+      fetch('/api/broll'),
     ]);
     if (cfgRes.ok) {
       const cdata = await cfgRes.json();
       state.autoCatalog = cdata.categories_catalog || [];
       hydrateAutoConfigUI(cdata.config);
     }
+    if (brRes.ok) {
+      const bdata = await brRes.json();
+      state.brollClips = bdata.clips || [];
+      renderBrollList();
+    }
     if (drRes.ok) {
       const ddata = await drRes.json();
       state.autoDrafts = ddata.items || [];
       $('autoBadge').textContent = String(ddata.pending_count || 0);
       renderAutoDrafts();
-      // Collapse config automatically on mobile if there are already drafts waiting
       if (window.innerWidth <= 640 && state.autoDrafts.length > 0 && !loadAutoSection._openedOnce) {
         $('autoConfigCard').classList.add('hidden');
       }
@@ -1547,12 +1592,29 @@ async function persistDraftPatch(draftId, patch) {
   } catch {}
 }
 
+async function loadBrollIntoVideoEditor(filename) {
+  if (!filename) return;
+  try {
+    const url = `/api/broll/${encodeURIComponent(filename)}`;
+    const res = await fetch(url);
+    if (!res.ok) return;
+    const blob = await res.blob();
+    const file = new File([blob], filename, { type: blob.type || 'video/mp4' });
+    state.videoFile = file;
+    state.videoLoaded = false;
+    srcVideo.src = URL.createObjectURL(file);
+    srcVideo.load();
+  } catch {}
+}
+
 async function applyDraftToEditor(draft, targetSection) {
   applyPreset(draft.preset || 'jn');
   $('kickerInput').value = draft.kicker || '';
   $('bodyInput').value = draft.headline || '';
   $('refCopyInput').value = draft.raw_title || draft.headline || '';
   $('finalCopyInput').value = draft.caption || '';
+  $('showSatirePill').checked = !!draft.is_satire;
+  $('copyAddSatire').checked = !!draft.is_satire;
   if (draft.tone) $('copyTone').value = draft.tone;
   updateCopyWordCount();
 
@@ -1569,6 +1631,10 @@ async function applyDraftToEditor(draft, targetSection) {
     state.selectedId = null;
     state.bg1 = null;
     renderLayerList();
+  } else if (targetSection === 'videos') {
+    state.videoAspect = draft.video_aspect === '4:5' ? '4:5' : '9:16';
+    document.querySelectorAll('.aspect-btn').forEach(b => b.classList.toggle('active', b.dataset.aspect === state.videoAspect));
+    $('splitRatio').value = state.videoAspect === '9:16' ? 55 : 50;
   }
 
   // Switch immediately so mobile navigation feels instant!
@@ -1584,29 +1650,36 @@ async function applyDraftToEditor(draft, targetSection) {
         scheduleDraw();
       }
     });
+  } else if (targetSection === 'videos' && draft.broll_clip) {
+    loadBrollIntoVideoEditor(draft.broll_clip);
   }
 }
 
 async function approveDraftToGallery(draft, btn) {
+  if (draft.draft_type === 'video') {
+    return approveDraftVideoToGallery(draft, btn);
+  }
   btn.disabled = true;
   const origTxt = btn.textContent;
-  btn.textContent = '⏳ Creando…';
+  btn.textContent = '⏳ Creando placa…';
 
-  // Preserve current overlays so 1-tap approval renders a clean news plate
   const savedOverlays = state.overlays;
   const savedBg1 = state.bg1;
   const savedBgMode = $('bgMode').value;
+  const savedSatire = $('showSatirePill').checked;
 
   try {
     await persistDraftPatch(draft.id, {
       kicker: draft.kicker,
       headline: draft.headline,
       caption: draft.caption,
+      is_satire: !!draft.is_satire,
     });
 
     applyPreset(draft.preset || 'jn');
     $('kickerInput').value = draft.kicker || '';
     $('bodyInput').value = draft.headline || '';
+    $('showSatirePill').checked = !!draft.is_satire;
     $('bgMode').value = 'single';
     $('bg1Zoom').value = 100;
     $('bg1X').value = 0;
@@ -1643,6 +1716,84 @@ async function approveDraftToGallery(draft, btn) {
     state.overlays = savedOverlays;
     state.bg1 = savedBg1;
     $('bgMode').value = savedBgMode;
+    $('showSatirePill').checked = savedSatire;
+    btn.disabled = false;
+    btn.textContent = origTxt;
+  }
+}
+
+async function approveDraftVideoToGallery(draft, btn) {
+  btn.disabled = true;
+  const origTxt = btn.textContent;
+  btn.textContent = '⏳ Renderizando MP4…';
+
+  const savedSection = state.section;
+  const savedAspect = state.videoAspect;
+  const savedSplit = $('splitRatio').value;
+  const savedOverlays = state.overlays;
+  const savedSatire = $('showSatirePill').checked;
+
+  try {
+    await persistDraftPatch(draft.id, {
+      kicker: draft.kicker,
+      headline: draft.headline,
+      caption: draft.caption,
+      broll_clip: draft.broll_clip || '',
+      is_satire: !!draft.is_satire,
+    });
+
+    const aspect = draft.video_aspect === '4:5' ? '4:5' : '9:16';
+    applyPreset(draft.preset || 'jn');
+    $('kickerInput').value = draft.kicker || '';
+    $('bodyInput').value = draft.headline || '';
+    $('showSatirePill').checked = !!draft.is_satire;
+    state.section = 'videos';
+    state.videoAspect = aspect;
+    $('splitRatio').value = aspect === '9:16' ? 55 : 50;
+    state.overlays = [];
+
+    const { W, H } = getLogicalDims();
+    const TOP_H = getTopZoneHeight();
+    const hdOverlay = renderExportCanvas(true);
+    const overlayBlob = await new Promise(res => hdOverlay.toBlob(res, 'image/png'));
+
+    const fd = new FormData();
+    fd.append('overlay', overlayBlob, 'overlay.png');
+    fd.append('broll_clip', draft.broll_clip || '');
+    fd.append('title', (draft.headline || draft.kicker || 'Video NC').slice(0, 60));
+    fd.append('caption', draft.caption || '');
+    fd.append('aspect', aspect);
+    fd.append('width', String(W));
+    fd.append('height', String(H));
+    fd.append('video_h', String(TOP_H));
+    fd.append('duration_sec', '7');
+
+    // If there is no B-roll clip but the draft has a news image, pass it for animated pan Reel
+    if (!draft.broll_clip && draft.image_url) {
+      try {
+        const imgRes = await fetch(`/api/proxy-image?url=${encodeURIComponent(draft.image_url)}`);
+        if (imgRes.ok) {
+          const imgBlob = await imgRes.blob();
+          fd.append('bg_image', imgBlob, 'bg.jpg');
+        }
+      } catch {}
+    }
+
+    const res = await fetch('/api/render-draft-video', { method: 'POST', body: fd });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || 'No se pudo renderizar el video');
+
+    await persistDraftPatch(draft.id, { status: 'approved' });
+    await Promise.all([refreshGallery(), refreshAutoDrafts()]);
+    toast(`✅ Video MP4 (${data.item?.render_seconds || '?'}s) + Copy en Galería`);
+  } catch (err) {
+    toast('❌ ' + err.message);
+  } finally {
+    state.section = savedSection;
+    state.videoAspect = savedAspect;
+    $('splitRatio').value = savedSplit;
+    state.overlays = savedOverlays;
+    $('showSatirePill').checked = savedSatire;
     btn.disabled = false;
     btn.textContent = origTxt;
   }
@@ -1653,12 +1804,14 @@ function renderAutoDrafts() {
   if (!grid) return;
   const filtered = state.autoDrafts.filter(d => {
     if (state.autoFilter === 'all') return true;
+    if (state.autoFilter === 'video') return d.draft_type === 'video' && d.status !== 'discarded';
+    if (state.autoFilter === 'image') return (d.draft_type || 'image') === 'image' && d.status !== 'discarded';
     return d.status === state.autoFilter;
   });
 
   if (!filtered.length) {
     const msg = state.autoFilter === 'pending'
-      ? 'No hay borradores pendientes. Tocá <strong>⚡ Buscar noticias ahora</strong> o creá un borrador rápido arriba.'
+      ? 'No hay borradores pendientes. Tocá <strong>⚡ Generar borradores ahora</strong> o creá un borrador rápido arriba.'
       : 'No hay borradores en esta vista.';
     grid.innerHTML = `<div style="grid-column:1/-1; text-align:center; padding:38px 16px; color:#94A3B8; background:#0B1530; border:1px dashed #1C3163; border-radius:12px;">${msg}</div>`;
     return;
@@ -1666,27 +1819,51 @@ function renderAutoDrafts() {
 
   grid.innerHTML = '';
   for (const d of filtered) {
+    const isVid = d.draft_type === 'video';
     const card = document.createElement('div');
     card.className = 'draft-card' + (d.status === 'approved' ? ' is-approved' : '');
-    const proxyUrl = d.image_url ? `/api/proxy-image?url=${encodeURIComponent(d.image_url)}` : '';
-    const mediaHtml = proxyUrl
-      ? `<img src="${proxyUrl}" loading="lazy" alt="${escapeAttr(d.headline)}" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'draft-media-empty',textContent:'📰 Sin foto previa · Podés cargar una en Editar'}))">`
-      : `<div class="draft-media-empty">📰 Sin foto en el feed<br><small>Podés sumar foto al tocar Editar</small></div>`;
 
-    const linkBadge = d.link
+    let mediaHtml = '';
+    if (isVid && d.broll_clip) {
+      const bUrl = `/api/broll/${encodeURIComponent(d.broll_clip)}`;
+      mediaHtml = `<video src="${bUrl}" muted playsinline preload="metadata"></video>`;
+    } else if (d.image_url) {
+      const proxyUrl = `/api/proxy-image?url=${encodeURIComponent(d.image_url)}`;
+      mediaHtml = `<img src="${proxyUrl}" loading="lazy" alt="${escapeAttr(d.headline)}" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'draft-media-empty',textContent:'📰 Sin foto previa · Podés cargar una en Editar'}))">`;
+    } else if (isVid) {
+      mediaHtml = `<div class="draft-media-empty">🎬 Reel animado automático (7 s)<br><small>O elegí un clip B-Roll abajo</small></div>`;
+    } else {
+      mediaHtml = `<div class="draft-media-empty">${d.is_satire ? '🎭 Placa Humor / Sátira lista<br><small>Sumá foto en Editar o aprobala así</small>' : '📰 Sin foto en el feed<br><small>Podés sumar foto al tocar Editar</small>'}</div>`;
+    }
+
+    const leftBadge = d.link
       ? `<a class="draft-pill" href="${escapeAttr(d.link)}" target="_blank" rel="noopener noreferrer">🔗 ${escapeAttr(d.source || 'Fuente')}</a>`
-      : `<span class="draft-pill">📰 ${escapeAttr(d.source || 'Idea')}</span>`;
+      : (d.is_satire
+        ? `<span class="draft-pill satire">🎭 SÁTIRA</span>`
+        : `<span class="draft-pill">📰 ${escapeAttr(d.source || 'Idea')}</span>`);
 
-    const statusBadge = d.status === 'approved'
+    const rightBadge = d.status === 'approved'
       ? `<span class="draft-pill ok">✅ En Galería</span>`
-      : `<span class="draft-pill">${escapeAttr((d.preset || 'jn').toUpperCase())}</span>`;
+      : (isVid
+        ? `<span class="draft-pill vid">🎬 VIDEO ${escapeAttr(d.video_aspect || '9:16')}</span>`
+        : `<span class="draft-pill">🖼️ PLACA 4:5</span>`);
+
+    const brollOptions = [
+      `<option value="">✨ Fondo animado automático (7 s)</option>`,
+      ...state.brollClips.map(c => `<option value="${escapeAttr(c.filename)}" ${d.broll_clip === c.filename ? 'selected' : ''}>🎞️ ${escapeAttr(c.filename)}</option>`),
+    ].join('');
 
     card.innerHTML = `
       <div class="draft-media">
         ${mediaHtml}
-        <div class="draft-badges">${linkBadge}${statusBadge}</div>
+        <div class="draft-badges">${leftBadge}${rightBadge}</div>
       </div>
       <div class="draft-body">
+        ${isVid ? `
+          <div class="draft-field-lbl"><span>Clip de fondo para el Video</span></div>
+          <select class="draft-broll-sel" style="padding:5px 8px; font-size:12px;">${brollOptions}</select>
+        ` : ''}
+
         <div class="draft-field-lbl"><span>Volanta (Kicker)</span></div>
         <input type="text" class="draft-kicker-in" value="${escapeAttr(d.kicker)}">
 
@@ -1700,9 +1877,9 @@ function renderAutoDrafts() {
         <textarea class="draft-caption-in" rows="3">${escapeAttr(d.caption)}</textarea>
 
         <div class="draft-actions">
-          <button class="btn btn-green btn-sm btn-draft-approve" type="button" style="flex:1.3;">✅ Aprobar → Galería</button>
-          <button class="btn btn-primary btn-sm btn-draft-edit" type="button">✏️ Editar</button>
-          <button class="btn btn-ghost btn-sm btn-draft-video" type="button" title="Abrir en Videos">🎬</button>
+          <button class="btn btn-green btn-sm btn-draft-approve" type="button" style="flex:1.4;">${isVid ? '✅ Aprobar Video → Galería' : '✅ Aprobar → Galería'}</button>
+          <button class="btn btn-primary btn-sm btn-draft-edit" type="button">${isVid ? '🎬 En Videos' : '✏️ Editar'}</button>
+          ${!isVid ? `<button class="btn btn-ghost btn-sm btn-draft-video" type="button" title="Abrir en Videos">🎬</button>` : ''}
           <button class="btn btn-ghost btn-sm btn-draft-copy" type="button" title="Copiar descripción">📋</button>
           <button class="btn btn-danger btn-sm btn-draft-del" type="button" title="Descartar">🗑</button>
         </div>
@@ -1712,11 +1889,13 @@ function renderAutoDrafts() {
     const kIn = card.querySelector('.draft-kicker-in');
     const hIn = card.querySelector('.draft-headline-in');
     const cIn = card.querySelector('.draft-caption-in');
+    const bSel = card.querySelector('.draft-broll-sel');
 
     const syncLocal = () => {
       d.kicker = kIn.value;
       d.headline = hIn.value;
       d.caption = cIn.value;
+      if (bSel) d.broll_clip = bSel.value;
     };
     [kIn, hIn, cIn].forEach(el => {
       el.addEventListener('input', syncLocal);
@@ -1725,6 +1904,13 @@ function renderAutoDrafts() {
         persistDraftPatch(d.id, { kicker: d.kicker, headline: d.headline, caption: d.caption });
       });
     });
+    if (bSel) {
+      bSel.addEventListener('change', () => {
+        syncLocal();
+        persistDraftPatch(d.id, { broll_clip: d.broll_clip });
+        renderAutoDrafts();
+      });
+    }
 
     card.querySelector('.btn-draft-regen').onclick = async (e) => {
       const btn = e.currentTarget;
@@ -1737,9 +1923,9 @@ function renderAutoDrafts() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             reference: d.raw_title ? `${d.raw_title}. ${d.raw_summary || ''}` : d.headline,
-            tone: d.tone || $('autoTone').value || 'debate',
+            tone: d.tone || $('autoTone').value || 'humor',
             headline: d.headline,
-            include_satire: false,
+            include_satire: !!d.is_satire,
             seed: state.copySeed + Math.floor(Math.random() * 10000),
           }),
         });
@@ -1762,12 +1948,15 @@ function renderAutoDrafts() {
     };
     card.querySelector('.btn-draft-edit').onclick = () => {
       syncLocal();
-      applyDraftToEditor(d, 'images');
+      applyDraftToEditor(d, isVid ? 'videos' : 'images');
     };
-    card.querySelector('.btn-draft-video').onclick = () => {
-      syncLocal();
-      applyDraftToEditor(d, 'videos');
-    };
+    const vidBtn = card.querySelector('.btn-draft-video');
+    if (vidBtn) {
+      vidBtn.onclick = () => {
+        syncLocal();
+        applyDraftToEditor(d, 'videos');
+      };
+    }
     card.querySelector('.btn-draft-copy').onclick = async () => {
       syncLocal();
       const ok = await copyTextSafe(d.caption);
@@ -1782,6 +1971,31 @@ function renderAutoDrafts() {
     grid.appendChild(card);
   }
 }
+
+$('btnUploadBroll').onclick = () => $('inputBrollFile').click();
+$('inputBrollFile').onchange = async (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const btn = $('btnUploadBroll');
+  btn.disabled = true;
+  btn.textContent = '⏳ Subiendo…';
+  try {
+    const fd = new FormData();
+    fd.append('clip', file);
+    const res = await fetch('/api/broll', { method: 'POST', body: fd });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || 'Error al subir clip');
+    await refreshBrollClips();
+    renderAutoDrafts();
+    toast(`🎞️ Clip "${data.filename}" agregado al banco`);
+  } catch (err) {
+    toast('❌ ' + err.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '+ Subir clip MP4';
+    e.target.value = '';
+  }
+};
 
 $('btnToggleAutoCfg').onclick = () => {
   $('autoConfigCard').classList.toggle('hidden');
@@ -1810,7 +2024,7 @@ $('btnSaveAutoCfg').onclick = async () => {
 $('btnRunAutoNow').onclick = async () => {
   const btn = $('btnRunAutoNow');
   btn.disabled = true;
-  btn.textContent = '⏳ Buscando noticias…';
+  btn.textContent = '⏳ Generando borradores…';
   try {
     const res = await fetch('/api/auto/run', {
       method: 'POST',
@@ -1818,17 +2032,17 @@ $('btnRunAutoNow').onclick = async () => {
       body: JSON.stringify(readAutoConfigFromUI()),
     });
     const data = await res.json();
-    if (!res.ok) throw new Error(data.detail || 'Error al buscar noticias');
+    if (!res.ok) throw new Error(data.detail || 'Error al generar borradores');
     if (data.config) hydrateAutoConfigUI(data.config);
     state.autoFilter = 'pending';
     document.querySelectorAll('.auto-filter').forEach(b => b.classList.toggle('active', b.dataset.afilter === 'pending'));
     await refreshAutoDrafts();
-    toast(data.created > 0 ? `⚡ ${data.created} borradores nuevos listos` : data.summary || 'Sin noticias nuevas');
+    toast(data.created > 0 ? `⚡ ${data.summary}` : data.summary || 'Sin temas nuevos');
   } catch (err) {
     toast('❌ ' + err.message);
   } finally {
     btn.disabled = false;
-    btn.textContent = '⚡ Buscar noticias ahora';
+    btn.textContent = '⚡ Generar borradores ahora';
   }
 };
 
@@ -1845,6 +2059,9 @@ $('btnAddManualDraft').onclick = async () => {
         text: txt,
         tone: $('autoTone').value,
         preset: $('autoPreset').value,
+        draft_type: $('quickIdeaType').value,
+        video_aspect: $('autoVideoAspect').value,
+        is_satire: $('quickIdeaSatire').checked,
       }),
     });
     const data = await res.json();
@@ -1853,7 +2070,7 @@ $('btnAddManualDraft').onclick = async () => {
     state.autoFilter = 'pending';
     document.querySelectorAll('.auto-filter').forEach(b => b.classList.toggle('active', b.dataset.afilter === 'pending'));
     await refreshAutoDrafts();
-    toast('✨ Borrador creado y listo para aprobar');
+    toast(data.draft?.draft_type === 'video' ? '🎬 Borrador de Video creado' : '✨ Borrador de Placa creado');
   } catch (err) {
     toast('❌ ' + err.message);
   } finally {
