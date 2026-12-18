@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>NC Studio — Panel de Imágenes y Videos</title>
-  <link rel="stylesheet" href="/static/styles.css?v=2">
+  <link rel="stylesheet" href="/static/styles.css?v=3">
 </head>
 <body>
 
@@ -51,6 +51,7 @@
     <nav class="nav-pills">
       <button class="nav-btn active" data-section="images">🖼️ Imágenes</button>
       <button class="nav-btn" data-section="videos">🎬 Videos</button>
+      <button class="nav-btn" data-section="auto">⚡ Auto <span class="badge-count" id="autoBadge">0</span></button>
       <button class="nav-btn" data-section="gallery">📂 Galería <span class="badge-count" id="galleryBadge">0</span></button>
     </nav>
 
@@ -501,7 +502,116 @@
       </div>
     </section>
 
-    <!-- ========== SECTION 3: GALLERY ========== -->
+    <!-- ========== SECTION 3: AUTO DRAFTS (RSS NEWS + AUTO SCHEDULER) ========== -->
+    <section id="secAuto" class="hidden">
+      <div class="auto-header">
+        <div>
+          <h2 style="font-size:18px; font-weight:900; color:#FFF;">⚡ Borradores Automáticos</h2>
+          <p id="autoStatusLine" style="font-size:12px; color:var(--muted); margin-top:2px;">Traé noticias de Argentina y armá placas + descripciones listas para aprobar.</p>
+        </div>
+        <div style="display:flex; gap:7px; flex-wrap:wrap;">
+          <button class="btn btn-primary" id="btnRunAutoNow" type="button">⚡ Buscar noticias ahora</button>
+          <button class="btn btn-ghost" id="btnToggleAutoCfg" type="button">⚙️ Configurar</button>
+        </div>
+      </div>
+
+      <!-- COLLAPSIBLE CONFIG & QUICK IDEA PANEL -->
+      <div class="auto-config-card" id="autoConfigCard">
+        <div class="auto-cfg-grid">
+          <div class="box">
+            <div class="lbl">
+              <span>🤖 Piloto Automático en segundo plano</span>
+              <label style="display:flex; align-items:center; gap:6px; text-transform:none; letter-spacing:0; color:#FFF; font-size:12px; cursor:pointer;">
+                <input type="checkbox" id="autoEnabled"> Activado
+              </label>
+            </div>
+            <div class="row-2">
+              <div>
+                <div style="font-size:11px; color:var(--muted); margin-bottom:4px;">Frecuencia</div>
+                <select id="autoInterval">
+                  <option value="1">Cada 1 hora</option>
+                  <option value="2">Cada 2 horas</option>
+                  <option value="4" selected>Cada 4 horas</option>
+                  <option value="6">Cada 6 horas</option>
+                  <option value="12">Cada 12 horas</option>
+                  <option value="24">Cada 24 horas</option>
+                </select>
+              </div>
+              <div>
+                <div style="font-size:11px; color:var(--muted); margin-bottom:4px;">Borradores por tanda</div>
+                <select id="autoBatch">
+                  <option value="3">3 borradores</option>
+                  <option value="5" selected>5 borradores</option>
+                  <option value="8">8 borradores</option>
+                  <option value="10">10 borradores</option>
+                </select>
+              </div>
+            </div>
+            <div class="row-2" style="margin-top:4px;">
+              <div>
+                <div style="font-size:11px; color:var(--muted); margin-bottom:4px;">Plantilla de placa</div>
+                <select id="autoPreset">
+                  <option value="jn">🔥 Estilo JN</option>
+                  <option value="tn">📺 Estilo TN</option>
+                  <option value="debate">🚨 Impacto</option>
+                </select>
+              </div>
+              <div>
+                <div style="font-size:11px; color:var(--muted); margin-bottom:4px;">Tono de descripción</div>
+                <select id="autoTone">
+                  <option value="debate">🔥 Debate / Viral</option>
+                  <option value="noticias">📢 Noticias / Actualidad</option>
+                  <option value="humor">😂 Humor / Irónico</option>
+                  <option value="reels">🎬 Corto (Reels)</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <div class="box">
+            <div class="lbl"><span>📰 Fuentes y Temas de Argentina</span></div>
+            <div class="cat-chips" id="autoCatChips"></div>
+            <div style="margin-top:4px;">
+              <div style="font-size:11px; color:var(--muted); margin-bottom:4px;">Temas o palabras clave extra (separados por coma)</div>
+              <input type="text" id="autoKeywords" placeholder="Ej: tránsito, alquileres, precios, Boca, clima">
+            </div>
+            <div>
+              <div style="font-size:11px; color:var(--muted); margin-bottom:4px;">RSS propios opcionales (uno por línea)</div>
+              <textarea id="autoCustomFeeds" rows="2" style="min-height:46px; font-size:12px;" placeholder="https://sitio.com/rss"></textarea>
+            </div>
+            <div style="display:flex; gap:7px; margin-top:4px;">
+              <button class="btn btn-green btn-sm" id="btnSaveAutoCfg" type="button" style="flex:1;">💾 Guardar configuración</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- QUICK MANUAL IDEA -> DRAFT -->
+        <div class="box" style="margin-top:10px;">
+          <div class="lbl"><span>💡 Armar borrador rápido desde una idea o titular propio</span></div>
+          <div style="display:flex; gap:7px; flex-wrap:wrap;">
+            <input type="text" id="quickIdeaInput" style="flex:1; min-width:210px;" placeholder="Ej: Proponen cobrar multa a quienes escuchan música sin auriculares en el colectivo">
+            <button class="btn btn-primary btn-sm" id="btnAddManualDraft" type="button">✨ Crear borrador</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- DRAFTS FILTER BAR -->
+      <div class="auto-toolbar">
+        <div style="display:flex; gap:6px; flex-wrap:wrap;">
+          <button class="btn btn-ghost btn-sm auto-filter active" data-afilter="pending" type="button">⏳ Pendientes</button>
+          <button class="btn btn-ghost btn-sm auto-filter" data-afilter="approved" type="button">✅ Aprobados</button>
+          <button class="btn btn-ghost btn-sm auto-filter" data-afilter="all" type="button">Todos</button>
+        </div>
+        <div style="display:flex; gap:6px;">
+          <button class="btn btn-ghost btn-sm" id="btnClearApprovedDrafts" type="button">🧹 Limpiar aprobados</button>
+          <button class="btn btn-ghost btn-sm" id="btnRefreshDrafts" type="button">↻</button>
+        </div>
+      </div>
+
+      <div class="auto-grid" id="autoDraftsGrid"></div>
+    </section>
+
+    <!-- ========== SECTION 4: GALLERY ========== -->
     <section id="secGallery" class="hidden">
       <div class="gallery-header">
         <div>
@@ -538,6 +648,6 @@
 <video id="sourceVideo" playsinline muted crossOrigin="anonymous" class="hidden"></video>
 <div class="toast" id="toast"></div>
 
-<script src="/static/app.js?v=2"></script>
+<script src="/static/app.js?v=3"></script>
 </body>
 </html>

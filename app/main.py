@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import time
 import uuid
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -19,6 +20,17 @@ from fastapi.staticfiles import StaticFiles
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from PIL import Image
 
+from app.auto_drafts import (
+    CATEGORY_FEEDS,
+    create_manual_draft,
+    is_due_for_auto_run,
+    load_config as load_auto_config,
+    load_drafts,
+    run_auto_fetch,
+    safe_fetch_bytes,
+    save_config as save_auto_config,
+    save_drafts,
+)
 from app.captions import generate_similar_caption
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -47,8 +59,38 @@ serializer = URLSafeTimedSerializer(NC_SECRET, salt="nc-studio-auth-v1")
 
 # Limit concurrent FFmpeg renders so a low-RAM Debian 13 netbook stays responsive
 render_semaphore = asyncio.Semaphore(1)
+auto_fetch_lock = asyncio.Lock()
 
-app = FastAPI(title="NC Studio", docs_url=None, redoc_url=None)
+
+async def _auto_draft_scheduler():
+    await asyncio.sleep(15)
+    while True:
+        try:
+            cfg = load_auto_config()
+            if is_due_for_auto_run(cfg) and not auto_fetch_lock.locked():
+                async with auto_fetch_lock:
+                    await asyncio.to_thread(run_auto_fetch)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            pass
+        await asyncio.sleep(60)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    task = asyncio.create_task(_auto_draft_scheduler())
+    try:
+        yield
+    finally:
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+
+app = FastAPI(title="NC Studio", docs_url=None, redoc_url=None, lifespan=lifespan)
 
 
 # ---------------- AUTH HELPERS ----------------
@@ -446,6 +488,113 @@ async def delete_gallery_item(item_id: str, _user: str = Depends(require_auth)):
         (EXPORTS_DIR / found["thumb"]).unlink(missing_ok=True)
     save_gallery(kept)
     return {"ok": True}
+
+
+# ---------------- AUTO DRAFTS ENDPOINTS ----------------
+@app.get("/api/auto/config")
+async def get_auto_config(_user: str = Depends(require_auth)):
+    catalog = [{"id": k, "label": v["label"]} for k, v in CATEGORY_FEEDS.items()]
+    return {"config": load_auto_config(), "categories_catalog": catalog}
+
+
+@app.post("/api/auto/config")
+async def update_auto_config(request: Request, _user: str = Depends(require_auth)):
+    body = await request.json()
+    saved = save_auto_config(body if isinstance(body, dict) else {})
+    return {"ok": True, "config": saved}
+
+
+@app.get("/api/auto/drafts")
+async def get_auto_drafts(_user: str = Depends(require_auth)):
+    drafts = load_drafts()
+    pending = sum(1 for d in drafts if d.get("status") == "pending")
+    return {"items": drafts, "pending_count": pending, "config": load_auto_config()}
+
+
+@app.post("/api/auto/run")
+async def trigger_auto_run(request: Request, _user: str = Depends(require_auth)):
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if isinstance(body, dict) and body:
+        save_auto_config(body)
+    async with auto_fetch_lock:
+        result = await asyncio.to_thread(run_auto_fetch)
+    return {"ok": True, **result, "config": load_auto_config()}
+
+
+@app.post("/api/auto/manual-draft")
+async def add_manual_draft(request: Request, _user: str = Depends(require_auth)):
+    body = await request.json()
+    text = str(body.get("text", "")).strip()
+    if len(text) < 8:
+        raise HTTPException(status_code=400, detail="Escribí o pegá al menos una idea o titular breve.")
+    cfg = load_auto_config()
+    tone = str(body.get("tone") or cfg.get("tone") or "debate")
+    preset = str(body.get("preset") or cfg.get("preset") or "jn")
+    image_url = str(body.get("image_url") or "").strip()
+    draft = await asyncio.to_thread(create_manual_draft, text, tone, preset, image_url)
+    return {"ok": True, "draft": draft}
+
+
+@app.patch("/api/auto/drafts/{draft_id}")
+async def update_auto_draft(draft_id: str, request: Request, _user: str = Depends(require_auth)):
+    body = await request.json()
+    drafts = load_drafts()
+    target = None
+    for d in drafts:
+        if d.get("id") == draft_id:
+            for field in ("status", "kicker", "headline", "caption", "preset", "tone"):
+                if field in body and body[field] is not None:
+                    d[field] = str(body[field]).strip()
+            target = d
+            break
+    if not target:
+        raise HTTPException(status_code=404, detail="Borrador no encontrado")
+    save_drafts(drafts)
+    return {"ok": True, "draft": target}
+
+
+@app.delete("/api/auto/drafts/{draft_id}")
+async def delete_auto_draft(draft_id: str, _user: str = Depends(require_auth)):
+    drafts = load_drafts()
+    kept = [d for d in drafts if d.get("id") != draft_id]
+    if len(kept) == len(drafts):
+        raise HTTPException(status_code=404, detail="Borrador no encontrado")
+    save_drafts(kept)
+    return {"ok": True}
+
+
+@app.post("/api/auto/drafts/clear")
+async def clear_auto_drafts(request: Request, _user: str = Depends(require_auth)):
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    mode = str(body.get("mode", "approved_or_discarded"))
+    drafts = load_drafts()
+    if mode == "all":
+        kept = []
+    else:
+        kept = [d for d in drafts if d.get("status") == "pending"]
+    save_drafts(kept)
+    return {"ok": True, "remaining": len(kept)}
+
+
+@app.get("/api/proxy-image")
+async def proxy_image(url: str, _user: str = Depends(require_auth)):
+    try:
+        raw, ctype = await asyncio.to_thread(safe_fetch_bytes, url, 8, 8 * 1024 * 1024)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"No se pudo cargar la imagen: {exc}")
+    if not ctype.startswith("image/"):
+        raise HTTPException(status_code=400, detail="La URL remota no devolvió una imagen válida.")
+    return Response(
+        content=raw,
+        media_type=ctype,
+        headers={"Cache-Control": "private, max-age=1800"},
+    )
 
 
 # ---------------- FRONTEND ROUTES ----------------

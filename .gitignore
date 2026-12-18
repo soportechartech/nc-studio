@@ -5,5 +5,9 @@ __pycache__/
 data/exports/*
 data/tmp/*
 data/gallery.json
+data/drafts.json
+data/auto_config.json
+data/auto_seen.json
+data/*.tmp
 !data/exports/.gitkeep
 !data/tmp/.gitkeep

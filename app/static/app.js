@@ -27,6 +27,11 @@ const state = {
   rafId: null,
   drawPending: false,
   copySeed: 1,
+  autoDrafts: [],
+  autoFilter: 'pending',
+  autoConfig: null,
+  autoCatalog: [],
+  autoSelectedCats: new Set(['sociedad', 'argentina', 'economia']),
 };
 
 let nextLayerId = 1;
@@ -109,6 +114,7 @@ async function checkAuth() {
       $('loginScreen').classList.add('hidden');
       $('appShell').classList.remove('hidden');
       refreshGallery();
+      refreshAutoDrafts();
       scheduleDraw();
     } else {
       $('loginScreen').classList.remove('hidden');
@@ -153,19 +159,30 @@ $('btnLogout').onclick = async () => {
 
 // ---------------- SECTION NAVIGATION (INSTANT, NON-BLOCKING) ----------------
 function switchSection(sec) {
-  if (state.section === sec && sec !== 'gallery') return;
+  if (state.section === sec && sec !== 'gallery' && sec !== 'auto') return;
   state.section = sec;
   document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.section === sec));
 
   if (sec === 'gallery') {
     srcVideo.pause();
     $('secEditor').classList.add('hidden');
+    $('secAuto').classList.add('hidden');
     $('secGallery').classList.remove('hidden');
     refreshGallery();
     return;
   }
 
+  if (sec === 'auto') {
+    srcVideo.pause();
+    $('secEditor').classList.add('hidden');
+    $('secGallery').classList.add('hidden');
+    $('secAuto').classList.remove('hidden');
+    loadAutoSection();
+    return;
+  }
+
   $('secGallery').classList.add('hidden');
+  $('secAuto').classList.add('hidden');
   $('secEditor').classList.remove('hidden');
   const isVid = sec === 'videos';
 
@@ -1399,6 +1416,469 @@ $('inputCustomLogo').onchange = (e) => {
   });
   $(id).addEventListener('change', () => { syncRangeLabels(); scheduleDraw(); });
 });
+
+// ---------------- AUTO DRAFTS MODULE ----------------
+function escapeAttr(str) {
+  return String(str || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function loadImageFromUrl(url) {
+  return new Promise((resolve) => {
+    if (!url) return resolve(null);
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    const timer = setTimeout(() => resolve(null), 7000);
+    img.onload = () => { clearTimeout(timer); resolve(img); };
+    img.onerror = () => { clearTimeout(timer); resolve(null); };
+    img.src = url;
+  });
+}
+
+function renderAutoCatChips() {
+  const wrap = $('autoCatChips');
+  if (!wrap) return;
+  const catalog = state.autoCatalog.length ? state.autoCatalog : [
+    { id: 'sociedad', label: 'Sociedad & Viral' },
+    { id: 'argentina', label: 'Portada Argentina' },
+    { id: 'economia', label: 'Economía & Bolsillo' },
+    { id: 'politica', label: 'Política' },
+    { id: 'deportes', label: 'Deportes & Fútbol' },
+    { id: 'espectaculos', label: 'Espectáculos & TV' },
+  ];
+  wrap.innerHTML = '';
+  for (const cat of catalog) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'cat-chip' + (state.autoSelectedCats.has(cat.id) ? ' active' : '');
+    btn.textContent = cat.label;
+    btn.onclick = () => {
+      if (state.autoSelectedCats.has(cat.id)) {
+        if (state.autoSelectedCats.size > 1) state.autoSelectedCats.delete(cat.id);
+      } else {
+        state.autoSelectedCats.add(cat.id);
+      }
+      renderAutoCatChips();
+    };
+    wrap.appendChild(btn);
+  }
+}
+
+function hydrateAutoConfigUI(cfg) {
+  if (!cfg) return;
+  state.autoConfig = cfg;
+  $('autoEnabled').checked = !!cfg.enabled;
+  $('autoInterval').value = String(cfg.interval_hours || 4);
+  $('autoBatch').value = String(cfg.batch_size || 5);
+  $('autoPreset').value = cfg.preset || 'jn';
+  $('autoTone').value = cfg.tone || 'debate';
+  $('autoKeywords').value = cfg.keywords || '';
+  $('autoCustomFeeds').value = cfg.custom_feeds || '';
+  state.autoSelectedCats = new Set(cfg.categories && cfg.categories.length ? cfg.categories : ['sociedad', 'argentina']);
+  renderAutoCatChips();
+
+  const statusParts = [];
+  statusParts.push(cfg.enabled ? `🤖 Piloto Automático ON (cada ${cfg.interval_hours}h)` : 'Piloto Automático apagado');
+  if (cfg.last_run_summary) statusParts.push(cfg.last_run_summary);
+  $('autoStatusLine').textContent = statusParts.join(' · ');
+}
+
+function readAutoConfigFromUI() {
+  return {
+    enabled: $('autoEnabled').checked,
+    interval_hours: Number($('autoInterval').value) || 4,
+    batch_size: Number($('autoBatch').value) || 5,
+    preset: $('autoPreset').value || 'jn',
+    tone: $('autoTone').value || 'debate',
+    categories: Array.from(state.autoSelectedCats),
+    keywords: $('autoKeywords').value.trim(),
+    custom_feeds: $('autoCustomFeeds').value.trim(),
+  };
+}
+
+async function loadAutoSection() {
+  try {
+    const [cfgRes, drRes] = await Promise.all([
+      fetch('/api/auto/config'),
+      fetch('/api/auto/drafts'),
+    ]);
+    if (cfgRes.ok) {
+      const cdata = await cfgRes.json();
+      state.autoCatalog = cdata.categories_catalog || [];
+      hydrateAutoConfigUI(cdata.config);
+    }
+    if (drRes.ok) {
+      const ddata = await drRes.json();
+      state.autoDrafts = ddata.items || [];
+      $('autoBadge').textContent = String(ddata.pending_count || 0);
+      renderAutoDrafts();
+      // Collapse config automatically on mobile if there are already drafts waiting
+      if (window.innerWidth <= 640 && state.autoDrafts.length > 0 && !loadAutoSection._openedOnce) {
+        $('autoConfigCard').classList.add('hidden');
+      }
+      loadAutoSection._openedOnce = true;
+    }
+  } catch {}
+}
+
+async function refreshAutoDrafts() {
+  try {
+    const res = await fetch('/api/auto/drafts');
+    if (!res.ok) return;
+    const data = await res.json();
+    state.autoDrafts = data.items || [];
+    $('autoBadge').textContent = String(data.pending_count || 0);
+    if (data.config) hydrateAutoConfigUI(data.config);
+    if (state.section === 'auto') renderAutoDrafts();
+  } catch {}
+}
+
+async function persistDraftPatch(draftId, patch) {
+  try {
+    const res = await fetch(`/api/auto/drafts/${encodeURIComponent(draftId)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      const idx = state.autoDrafts.findIndex(d => d.id === draftId);
+      if (idx >= 0 && data.draft) state.autoDrafts[idx] = data.draft;
+    }
+  } catch {}
+}
+
+async function applyDraftToEditor(draft, targetSection) {
+  applyPreset(draft.preset || 'jn');
+  $('kickerInput').value = draft.kicker || '';
+  $('bodyInput').value = draft.headline || '';
+  $('refCopyInput').value = draft.raw_title || draft.headline || '';
+  $('finalCopyInput').value = draft.caption || '';
+  if (draft.tone) $('copyTone').value = draft.tone;
+  updateCopyWordCount();
+
+  if (targetSection === 'images') {
+    $('bgMode').value = 'single';
+    $('bgSplitControls')?.classList.add('hidden');
+    $('bg1Zoom').value = 100;
+    $('bg1X').value = 0;
+    $('bg1Y').value = 0;
+    $('imgBright').value = 100;
+    $('imgContrast').value = 100;
+    $('imgSat').value = 100;
+    state.overlays = [];
+    state.selectedId = null;
+    state.bg1 = null;
+    renderLayerList();
+  }
+
+  // Switch immediately so mobile navigation feels instant!
+  switchSection(targetSection);
+  scheduleDraw();
+  toast(targetSection === 'videos' ? '🎬 Borrador cargado en Videos' : '✏️ Borrador cargado en Imágenes');
+
+  if (targetSection === 'images' && draft.image_url) {
+    const proxyUrl = `/api/proxy-image?url=${encodeURIComponent(draft.image_url)}`;
+    loadImageFromUrl(proxyUrl).then((img) => {
+      if (img) {
+        state.bg1 = img;
+        scheduleDraw();
+      }
+    });
+  }
+}
+
+async function approveDraftToGallery(draft, btn) {
+  btn.disabled = true;
+  const origTxt = btn.textContent;
+  btn.textContent = '⏳ Creando…';
+
+  // Preserve current overlays so 1-tap approval renders a clean news plate
+  const savedOverlays = state.overlays;
+  const savedBg1 = state.bg1;
+  const savedBgMode = $('bgMode').value;
+
+  try {
+    await persistDraftPatch(draft.id, {
+      kicker: draft.kicker,
+      headline: draft.headline,
+      caption: draft.caption,
+    });
+
+    applyPreset(draft.preset || 'jn');
+    $('kickerInput').value = draft.kicker || '';
+    $('bodyInput').value = draft.headline || '';
+    $('bgMode').value = 'single';
+    $('bg1Zoom').value = 100;
+    $('bg1X').value = 0;
+    $('bg1Y').value = 0;
+    $('imgBright').value = 100;
+    $('imgContrast').value = 100;
+    $('imgSat').value = 100;
+    state.overlays = [];
+
+    if (draft.image_url) {
+      const proxyUrl = `/api/proxy-image?url=${encodeURIComponent(draft.image_url)}`;
+      state.bg1 = await loadImageFromUrl(proxyUrl);
+    } else {
+      state.bg1 = null;
+    }
+
+    const hd = renderExportCanvas(false);
+    const blob = await new Promise(res => hd.toBlob(res, 'image/png'));
+    const fd = new FormData();
+    fd.append('image', blob, 'placa_auto.png');
+    fd.append('title', (draft.headline || draft.kicker || 'Placa NC').slice(0, 60));
+    fd.append('caption', draft.caption || '');
+    fd.append('aspect', '4:5');
+
+    const res = await fetch('/api/save-image', { method: 'POST', body: fd });
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || 'No se pudo guardar la placa');
+
+    await persistDraftPatch(draft.id, { status: 'approved' });
+    await Promise.all([refreshGallery(), refreshAutoDrafts()]);
+    toast('✅ Placa 1080×1350 + Copy guardadas en Galería');
+  } catch (err) {
+    toast('❌ ' + err.message);
+  } finally {
+    state.overlays = savedOverlays;
+    state.bg1 = savedBg1;
+    $('bgMode').value = savedBgMode;
+    btn.disabled = false;
+    btn.textContent = origTxt;
+  }
+}
+
+function renderAutoDrafts() {
+  const grid = $('autoDraftsGrid');
+  if (!grid) return;
+  const filtered = state.autoDrafts.filter(d => {
+    if (state.autoFilter === 'all') return true;
+    return d.status === state.autoFilter;
+  });
+
+  if (!filtered.length) {
+    const msg = state.autoFilter === 'pending'
+      ? 'No hay borradores pendientes. Tocá <strong>⚡ Buscar noticias ahora</strong> o creá un borrador rápido arriba.'
+      : 'No hay borradores en esta vista.';
+    grid.innerHTML = `<div style="grid-column:1/-1; text-align:center; padding:38px 16px; color:#94A3B8; background:#0B1530; border:1px dashed #1C3163; border-radius:12px;">${msg}</div>`;
+    return;
+  }
+
+  grid.innerHTML = '';
+  for (const d of filtered) {
+    const card = document.createElement('div');
+    card.className = 'draft-card' + (d.status === 'approved' ? ' is-approved' : '');
+    const proxyUrl = d.image_url ? `/api/proxy-image?url=${encodeURIComponent(d.image_url)}` : '';
+    const mediaHtml = proxyUrl
+      ? `<img src="${proxyUrl}" loading="lazy" alt="${escapeAttr(d.headline)}" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'draft-media-empty',textContent:'📰 Sin foto previa · Podés cargar una en Editar'}))">`
+      : `<div class="draft-media-empty">📰 Sin foto en el feed<br><small>Podés sumar foto al tocar Editar</small></div>`;
+
+    const linkBadge = d.link
+      ? `<a class="draft-pill" href="${escapeAttr(d.link)}" target="_blank" rel="noopener noreferrer">🔗 ${escapeAttr(d.source || 'Fuente')}</a>`
+      : `<span class="draft-pill">📰 ${escapeAttr(d.source || 'Idea')}</span>`;
+
+    const statusBadge = d.status === 'approved'
+      ? `<span class="draft-pill ok">✅ En Galería</span>`
+      : `<span class="draft-pill">${escapeAttr((d.preset || 'jn').toUpperCase())}</span>`;
+
+    card.innerHTML = `
+      <div class="draft-media">
+        ${mediaHtml}
+        <div class="draft-badges">${linkBadge}${statusBadge}</div>
+      </div>
+      <div class="draft-body">
+        <div class="draft-field-lbl"><span>Volanta (Kicker)</span></div>
+        <input type="text" class="draft-kicker-in" value="${escapeAttr(d.kicker)}">
+
+        <div class="draft-field-lbl"><span>Titular de la placa</span></div>
+        <textarea class="draft-headline-in" rows="2">${escapeAttr(d.headline)}</textarea>
+
+        <div class="draft-field-lbl">
+          <span>Descripción (Copy)</span>
+          <button class="btn btn-ghost btn-sm btn-draft-regen" type="button" style="padding:2px 7px; font-size:10.5px;">🔄 Otra variante</button>
+        </div>
+        <textarea class="draft-caption-in" rows="3">${escapeAttr(d.caption)}</textarea>
+
+        <div class="draft-actions">
+          <button class="btn btn-green btn-sm btn-draft-approve" type="button" style="flex:1.3;">✅ Aprobar → Galería</button>
+          <button class="btn btn-primary btn-sm btn-draft-edit" type="button">✏️ Editar</button>
+          <button class="btn btn-ghost btn-sm btn-draft-video" type="button" title="Abrir en Videos">🎬</button>
+          <button class="btn btn-ghost btn-sm btn-draft-copy" type="button" title="Copiar descripción">📋</button>
+          <button class="btn btn-danger btn-sm btn-draft-del" type="button" title="Descartar">🗑</button>
+        </div>
+      </div>
+    `;
+
+    const kIn = card.querySelector('.draft-kicker-in');
+    const hIn = card.querySelector('.draft-headline-in');
+    const cIn = card.querySelector('.draft-caption-in');
+
+    const syncLocal = () => {
+      d.kicker = kIn.value;
+      d.headline = hIn.value;
+      d.caption = cIn.value;
+    };
+    [kIn, hIn, cIn].forEach(el => {
+      el.addEventListener('input', syncLocal);
+      el.addEventListener('change', () => {
+        syncLocal();
+        persistDraftPatch(d.id, { kicker: d.kicker, headline: d.headline, caption: d.caption });
+      });
+    });
+
+    card.querySelector('.btn-draft-regen').onclick = async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      btn.textContent = '⏳…';
+      try {
+        state.copySeed += 1;
+        const res = await fetch('/api/rewrite-caption', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            reference: d.raw_title ? `${d.raw_title}. ${d.raw_summary || ''}` : d.headline,
+            tone: d.tone || $('autoTone').value || 'debate',
+            headline: d.headline,
+            include_satire: false,
+            seed: state.copySeed + Math.floor(Math.random() * 10000),
+          }),
+        });
+        const data = await res.json();
+        if (res.ok && data.caption) {
+          d.caption = data.caption;
+          cIn.value = data.caption;
+          persistDraftPatch(d.id, { caption: data.caption });
+          toast('🔄 Nueva descripción generada');
+        }
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '🔄 Otra variante';
+      }
+    };
+
+    card.querySelector('.btn-draft-approve').onclick = (e) => {
+      syncLocal();
+      approveDraftToGallery(d, e.currentTarget);
+    };
+    card.querySelector('.btn-draft-edit').onclick = () => {
+      syncLocal();
+      applyDraftToEditor(d, 'images');
+    };
+    card.querySelector('.btn-draft-video').onclick = () => {
+      syncLocal();
+      applyDraftToEditor(d, 'videos');
+    };
+    card.querySelector('.btn-draft-copy').onclick = async () => {
+      syncLocal();
+      const ok = await copyTextSafe(d.caption);
+      toast(ok ? '📋 Descripción copiada' : 'No se pudo copiar');
+    };
+    card.querySelector('.btn-draft-del').onclick = async () => {
+      await fetch(`/api/auto/drafts/${encodeURIComponent(d.id)}`, { method: 'DELETE' });
+      await refreshAutoDrafts();
+      toast('Borrador descartado');
+    };
+
+    grid.appendChild(card);
+  }
+}
+
+$('btnToggleAutoCfg').onclick = () => {
+  $('autoConfigCard').classList.toggle('hidden');
+};
+
+$('btnSaveAutoCfg').onclick = async () => {
+  const btn = $('btnSaveAutoCfg');
+  btn.disabled = true;
+  try {
+    const res = await fetch('/api/auto/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(readAutoConfigFromUI()),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || 'Error al guardar');
+    hydrateAutoConfigUI(data.config);
+    toast(data.config.enabled ? '🤖 Piloto Automático activado' : '💾 Configuración guardada');
+  } catch (err) {
+    toast('❌ ' + err.message);
+  } finally {
+    btn.disabled = false;
+  }
+};
+
+$('btnRunAutoNow').onclick = async () => {
+  const btn = $('btnRunAutoNow');
+  btn.disabled = true;
+  btn.textContent = '⏳ Buscando noticias…';
+  try {
+    const res = await fetch('/api/auto/run', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(readAutoConfigFromUI()),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || 'Error al buscar noticias');
+    if (data.config) hydrateAutoConfigUI(data.config);
+    state.autoFilter = 'pending';
+    document.querySelectorAll('.auto-filter').forEach(b => b.classList.toggle('active', b.dataset.afilter === 'pending'));
+    await refreshAutoDrafts();
+    toast(data.created > 0 ? `⚡ ${data.created} borradores nuevos listos` : data.summary || 'Sin noticias nuevas');
+  } catch (err) {
+    toast('❌ ' + err.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '⚡ Buscar noticias ahora';
+  }
+};
+
+$('btnAddManualDraft').onclick = async () => {
+  const txt = $('quickIdeaInput').value.trim();
+  if (txt.length < 8) return toast('Escribí una idea o titular más completo');
+  const btn = $('btnAddManualDraft');
+  btn.disabled = true;
+  try {
+    const res = await fetch('/api/auto/manual-draft', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        text: txt,
+        tone: $('autoTone').value,
+        preset: $('autoPreset').value,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || 'Error al crear borrador');
+    $('quickIdeaInput').value = '';
+    state.autoFilter = 'pending';
+    document.querySelectorAll('.auto-filter').forEach(b => b.classList.toggle('active', b.dataset.afilter === 'pending'));
+    await refreshAutoDrafts();
+    toast('✨ Borrador creado y listo para aprobar');
+  } catch (err) {
+    toast('❌ ' + err.message);
+  } finally {
+    btn.disabled = false;
+  }
+};
+
+document.querySelectorAll('.auto-filter').forEach(btn => {
+  btn.onclick = () => {
+    state.autoFilter = btn.dataset.afilter;
+    document.querySelectorAll('.auto-filter').forEach(b => b.classList.toggle('active', b === btn));
+    renderAutoDrafts();
+  };
+});
+
+$('btnRefreshDrafts').onclick = refreshAutoDrafts;
+$('btnClearApprovedDrafts').onclick = async () => {
+  await fetch('/api/auto/drafts/clear', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mode: 'approved_or_discarded' }),
+  });
+  await refreshAutoDrafts();
+  toast('🧹 Borradores aprobados limpiados');
+};
 
 // Boot
 applyPreset('jn');
