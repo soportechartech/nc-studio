@@ -1,0 +1,489 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>NC Studio — Panel de Imágenes y Videos</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+
+<!-- ==================== LOGIN VIEW ==================== -->
+<section class="login-screen" id="loginScreen">
+  <form class="login-card" id="loginForm">
+    <div class="login-logo">
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 220" width="146" height="62">
+        <circle cx="114" cy="112" r="58" fill="#FF3D36"/>
+        <g transform="translate(216, 52) skewX(-14)"><path d="M 0 0 H 36 L 94 74 V 0 H 128 V 120 H 92 L 34 46 V 120 H 0 Z" fill="#0A98FF"/></g>
+        <g transform="translate(362, 52) skewX(-14)"><path d="M 118 28 C 104 10, 86 0, 62 0 C 26 0, 0 25, 0 60 C 0 95, 26 120, 62 120 C 86 120, 105 110, 119 91 L 93 72 C 85 83, 75 89, 62 89 C 44 89, 34 77, 34 60 C 34 43, 44 31, 62 31 C 75 31, 85 37, 92 47 Z" fill="#FF3D36"/></g>
+      </svg>
+      <h1>NC Studio</h1>
+      <p>Panel privado para crear placas 4:5 y videos 9:16 / 4:5 desde tu Debian 13</p>
+    </div>
+    <div>
+      <span class="micro-lbl">Usuario</span>
+      <input type="text" id="loginUser" autocomplete="username" placeholder="admin" required>
+    </div>
+    <div>
+      <span class="micro-lbl">Contraseña</span>
+      <input type="password" id="loginPass" autocomplete="current-password" placeholder="••••••••" required>
+    </div>
+    <div class="login-err hidden" id="loginErr"></div>
+    <button type="submit" class="btn btn-primary" id="btnLoginSubmit" style="padding:11px; font-size:14px;">Entrar al Panel</button>
+  </form>
+</section>
+
+<!-- ==================== MAIN STUDIO APP ==================== -->
+<div id="appShell" class="hidden">
+  <header class="topbar">
+    <div class="brand-row">
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 220" width="76" height="32">
+        <circle cx="114" cy="112" r="58" fill="#FF3D36"/>
+        <g transform="translate(216, 52) skewX(-14)"><path d="M 0 0 H 36 L 94 74 V 0 H 128 V 120 H 92 L 34 46 V 120 H 0 Z" fill="#0A98FF"/></g>
+        <g transform="translate(362, 52) skewX(-14)"><path d="M 118 28 C 104 10, 86 0, 62 0 C 26 0, 0 25, 0 60 C 0 95, 26 120, 62 120 C 86 120, 105 110, 119 91 L 93 72 C 85 83, 75 89, 62 89 C 44 89, 34 77, 34 60 C 34 43, 44 31, 62 31 C 75 31, 85 37, 92 47 Z" fill="#FF3D36"/></g>
+      </svg>
+      <div>
+        <strong>NC Studio</strong>
+        <span>Creador de Placas &amp; Videos</span>
+      </div>
+    </div>
+
+    <nav class="nav-pills">
+      <button class="nav-btn active" data-section="images">🖼️ Imágenes</button>
+      <button class="nav-btn" data-section="videos">🎬 Videos</button>
+      <button class="nav-btn" data-section="gallery">📂 Galería <span class="badge-count" id="galleryBadge">0</span></button>
+    </nav>
+
+    <div class="user-bar">
+      <span id="userLabel">admin</span>
+      <button class="btn btn-ghost btn-sm" id="btnLogout">Salir</button>
+    </div>
+  </header>
+
+  <main class="studio-wrap">
+    <!-- ========== SECTION 1 & 2: UNIFIED WORKSPACE (Switches cleanly between Image 4:5 and Video 9:16/4:5) ========== -->
+    <section id="secEditor" class="editor-grid">
+      <!-- LEFT CONTROLS -->
+      <aside class="sidebar">
+        <div class="subtabs">
+          <button class="subtab-btn active" data-subtab="pane-media" id="tabMediaLabel">📸 Fotos y Capas</button>
+          <button class="subtab-btn" data-subtab="pane-text">✍️ Textos</button>
+          <button class="subtab-btn" data-subtab="pane-style">🎨 Estilo / NC</button>
+        </div>
+
+        <!-- PANE 1: MEDIA + OVERLAYS -->
+        <div class="subpane active" id="pane-media">
+          <!-- VIDEO ONLY: Aspect Ratio Switcher -->
+          <div class="box hidden" id="videoAspectBox">
+            <div class="lbl"><span>Formato de Video</span></div>
+            <div class="aspect-grid">
+              <button class="aspect-btn active" data-aspect="9:16">
+                📱 Reels 9:16
+                <small>1080 × 1920 px</small>
+              </button>
+              <button class="aspect-btn" data-aspect="4:5">
+                🖼️ Feed 4:5
+                <small>1080 × 1350 px</small>
+              </button>
+            </div>
+          </div>
+
+          <!-- PRESETS (Shared) -->
+          <div class="box">
+            <div class="lbl"><span>Plantilla Rápida</span></div>
+            <div class="preset-grid">
+              <button class="preset-btn active" data-preset="jn">🔥 Estilo JN<small>Centrado + sello</small></button>
+              <button class="preset-btn" data-preset="tn">📺 Estilo TN<small>Izq. + borde L</small></button>
+              <button class="preset-btn" data-preset="debate">🚨 Impacto<small>Mayúsc. + rojo</small></button>
+            </div>
+          </div>
+
+          <!-- IMAGE ONLY: Base Photo(s) + Color Adjustments -->
+          <div class="box" id="imageMediaBox">
+            <div class="lbl">
+              <span>Foto de Fondo</span>
+              <select id="bgMode" style="width:auto; padding:3px 7px; font-size:11px;">
+                <option value="single">1 Foto completa</option>
+                <option value="split">2 Fotos (Antes / Después)</option>
+              </select>
+            </div>
+            <div class="drop-btn" id="dropBase1">📷 Cargar / Arrastrar Foto Principal (o Ctrl+V)</div>
+            <input type="file" id="inputBase1" accept="image/*" class="hidden">
+
+            <div class="range-row">
+              <span class="r-lbl">Zoom fondo</span>
+              <input type="range" id="bg1Zoom" min="100" max="260" value="100">
+              <span class="r-val" id="bg1ZoomVal">100%</span>
+            </div>
+            <div class="range-row">
+              <span class="r-lbl">Encuadre</span>
+              <input type="range" id="bg1X" min="-100" max="100" value="0" title="Horizontal">
+              <input type="range" id="bg1Y" min="-100" max="100" value="0" title="Vertical">
+            </div>
+
+            <div id="bgSplitControls" class="hidden" style="display:flex; flex-direction:column; gap:7px; border-top:1px solid #182A54; padding-top:8px;">
+              <div class="row-2">
+                <button class="btn btn-ghost btn-sm" id="btnPickSplitL" type="button">📷 Izquierda</button>
+                <button class="btn btn-ghost btn-sm" id="btnPickSplitR" type="button">📷 Derecha</button>
+              </div>
+              <input type="file" id="inputBase2" accept="image/*" class="hidden">
+              <div class="range-row">
+                <span class="r-lbl">Zoom Der.</span>
+                <input type="range" id="bg2Zoom" min="100" max="260" value="100">
+                <span class="r-val" id="bg2ZoomVal">100%</span>
+              </div>
+              <div class="range-row">
+                <span class="r-lbl">Encuadre D.</span>
+                <input type="range" id="bg2X" min="-100" max="100" value="0">
+                <input type="range" id="bg2Y" min="-100" max="100" value="0">
+              </div>
+            </div>
+
+            <details style="margin-top:2px;">
+              <summary style="font-size:11.5px; color:#7DD3FC; cursor:pointer; font-weight:700;">🎚️ Ajustes de color (Brillo / Contraste / Saturación)</summary>
+              <div style="display:flex; flex-direction:column; gap:6px; margin-top:8px;">
+                <div class="range-row">
+                  <span class="r-lbl">Brillo</span>
+                  <input type="range" id="imgBright" min="60" max="150" value="100">
+                  <span class="r-val" id="imgBrightVal">100%</span>
+                </div>
+                <div class="range-row">
+                  <span class="r-lbl">Contraste</span>
+                  <input type="range" id="imgContrast" min="60" max="160" value="100">
+                  <span class="r-val" id="imgContrastVal">100%</span>
+                </div>
+                <div class="range-row">
+                  <span class="r-lbl">Saturación</span>
+                  <input type="range" id="imgSat" min="0" max="180" value="100">
+                  <span class="r-val" id="imgSatVal">100%</span>
+                </div>
+              </div>
+            </details>
+          </div>
+
+          <!-- VIDEO ONLY: Video Upload, Trim, Audio, Zoom/Pan -->
+          <div class="box hidden" id="videoMediaBox">
+            <div class="lbl">
+              <span>Video Principal</span>
+              <span id="vidDurationBadge" style="color:#7DD3FC; text-transform:none;">Sin cargar</span>
+            </div>
+            <div class="drop-btn" id="dropVideo">🎬 Seleccionar o arrastrar Video (MP4 / MOV / WebM)</div>
+            <input type="file" id="inputVideo" accept="video/*" class="hidden">
+
+            <div class="row-2">
+              <div>
+                <span class="micro-lbl">Inicio (segundos)</span>
+                <input type="number" id="vidStart" min="0" step="0.5" value="0">
+              </div>
+              <div>
+                <span class="micro-lbl">Fin (segundos)</span>
+                <input type="number" id="vidEnd" min="0" step="0.5" value="15">
+              </div>
+            </div>
+            <div class="row-3">
+              <button class="btn btn-ghost btn-sm" type="button" data-trim="10">✂ 10 seg</button>
+              <button class="btn btn-ghost btn-sm" type="button" data-trim="15">✂ 15 seg</button>
+              <button class="btn btn-ghost btn-sm" type="button" data-trim="all">✂ Completo</button>
+            </div>
+
+            <div class="range-row">
+              <span class="r-lbl">Zoom video</span>
+              <input type="range" id="vidZoom" min="100" max="240" value="100">
+              <span class="r-val" id="vidZoomVal">100%</span>
+            </div>
+            <div class="range-row">
+              <span class="r-lbl">Encuadre</span>
+              <input type="range" id="vidPanX" min="-100" max="100" value="0" title="Horizontal">
+              <input type="range" id="vidPanY" min="-100" max="100" value="0" title="Vertical">
+            </div>
+            <div class="range-row">
+              <span class="r-lbl">Volumen</span>
+              <input type="range" id="vidVolume" min="0" max="200" value="100">
+              <span class="r-val" id="vidVolumeVal">100%</span>
+            </div>
+            <div class="row-2">
+              <label class="chk-row"><input type="checkbox" id="vidMute"> 🔇 Silenciar audio</label>
+              <label class="chk-row"><input type="checkbox" id="showReelsGuide" checked> 📱 Guía UI Reels</label>
+            </div>
+          </div>
+
+          <!-- OVERLAY LAYERS (Shared in both Image & Video!) -->
+          <div class="box">
+            <div class="lbl">
+              <span>Imágenes Encima (Círculos / PNGs)</span>
+              <span style="font-size:10px; color:#7DD3FC; text-transform:none;">Arrastrables</span>
+            </div>
+            <div class="row-2">
+              <button class="btn btn-primary btn-sm" id="btnAddCircle" type="button">⭕ + Círculo</button>
+              <button class="btn btn-ghost btn-sm" id="btnAddFree" type="button">🖼️ + Imagen / PNG</button>
+            </div>
+            <input type="file" id="inputOverlay" accept="image/*" class="hidden">
+
+            <div class="layer-list" id="layerList"></div>
+
+            <div id="overlayEditor" class="hidden" style="display:flex; flex-direction:column; gap:8px; border-top:1px solid #1E3263; padding-top:9px;">
+              <div class="lbl" style="color:#FACC15;">
+                <span id="selLayerTitle">Capa</span>
+                <div style="display:flex; gap:4px;">
+                  <button class="btn btn-ghost btn-sm" id="btnLayerUp" type="button" style="padding:3px 7px;">▲</button>
+                  <button class="btn btn-ghost btn-sm" id="btnLayerDown" type="button" style="padding:3px 7px;">▼</button>
+                  <button class="btn btn-danger btn-sm" id="btnLayerDel" type="button" style="padding:3px 7px;">🗑</button>
+                </div>
+              </div>
+              <div class="row-2">
+                <div>
+                  <span class="micro-lbl">Forma</span>
+                  <select id="ovShape">
+                    <option value="circle">Círculo (Inset)</option>
+                    <option value="rounded">Cuadrado redondeado</option>
+                    <option value="free">Libre / PNG sin recorte</option>
+                  </select>
+                </div>
+                <div>
+                  <span class="micro-lbl">Borde (Color y grosor)</span>
+                  <div style="display:flex; gap:6px; align-items:center;">
+                    <input type="color" id="ovBorderColor" value="#FFFFFF">
+                    <input type="range" id="ovBorderW" min="0" max="18" value="7" style="flex:1; accent-color:#148BFF;">
+                  </div>
+                </div>
+              </div>
+              <div class="range-row">
+                <span class="r-lbl">Tamaño</span>
+                <input type="range" id="ovSize" min="90" max="620" value="280">
+                <span class="r-val" id="ovSizeVal">280</span>
+              </div>
+              <div class="range-row">
+                <span class="r-lbl">Zoom foto</span>
+                <input type="range" id="ovZoom" min="100" max="260" value="105">
+                <span class="r-val" id="ovZoomVal">105%</span>
+              </div>
+              <div class="range-row">
+                <span class="r-lbl">Encuadre</span>
+                <input type="range" id="ovPanX" min="-100" max="100" value="0">
+                <input type="range" id="ovPanY" min="-100" max="100" value="0">
+              </div>
+              <div class="range-row">
+                <span class="r-lbl">Rotación</span>
+                <input type="range" id="ovRot" min="-30" max="30" value="0">
+                <span class="r-val" id="ovRotVal">0°</span>
+              </div>
+              <div class="row-3">
+                <button class="btn btn-ghost btn-sm" type="button" data-pos="tr">↗ Arr. Der</button>
+                <button class="btn btn-ghost btn-sm" type="button" data-pos="bl">↙ Abj. Izq</button>
+                <button class="btn btn-ghost btn-sm" type="button" data-pos="br">↘ Abj. Der</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- PANE 2: TEXTS -->
+        <div class="subpane" id="pane-text">
+          <div class="box">
+            <div class="lbl">
+              <span>Modo de Titular</span>
+              <select id="textLayout" style="width:auto; padding:3px 7px; font-size:11px;">
+                <option value="stacked">Título arriba + Cuerpo (JN)</option>
+                <option value="inline">Misma línea: Azul + Blanco (TN)</option>
+              </select>
+            </div>
+            <div>
+              <span class="micro-lbl">Volanta / Encabezado destacado</span>
+              <input type="text" id="kickerInput" value="¿Estás de acuerdo?">
+            </div>
+            <div>
+              <span class="micro-lbl">Texto Principal (Blanco)</span>
+              <textarea id="bodyInput">Proponen sancionar a conductores que usen faros demasiado potentes y pongan en riesgo a otros.</textarea>
+            </div>
+            <div class="row-2">
+              <div>
+                <span class="micro-lbl">Alineación</span>
+                <select id="textAlign">
+                  <option value="center">Centrado (JN / Impacto)</option>
+                  <option value="left">Izquierda (TN)</option>
+                </select>
+              </div>
+              <div>
+                <span class="micro-lbl">Color Volanta</span>
+                <div style="display:flex; gap:5px; align-items:center;">
+                  <input type="color" id="kickerColor" value="#1E88FF">
+                  <button class="btn btn-sm" type="button" data-kcol="#1E88FF" style="background:#1E88FF;color:#FFF;padding:5px 7px;">Az</button>
+                  <button class="btn btn-sm" type="button" data-kcol="#FF2E4D" style="background:#FF2E4D;color:#FFF;padding:5px 7px;">Rj</button>
+                  <button class="btn btn-sm" type="button" data-kcol="#FACC15" style="background:#FACC15;color:#000;padding:5px 7px;">Am</button>
+                </div>
+              </div>
+            </div>
+            <div class="range-row">
+              <span class="r-lbl">Tam. Volanta</span>
+              <input type="range" id="kickerSize" min="32" max="80" value="56">
+              <span class="r-val" id="kickerSizeVal">56px</span>
+            </div>
+            <div class="range-row">
+              <span class="r-lbl">Tam. Cuerpo</span>
+              <input type="range" id="bodySize" min="34" max="76" value="52">
+              <span class="r-val" id="bodySizeVal">52px</span>
+            </div>
+            <div class="range-row">
+              <span class="r-lbl">Altura Texto</span>
+              <input type="range" id="textOffsetY" min="-160" max="140" value="0">
+              <span class="r-val" id="textOffsetYVal">0px</span>
+            </div>
+            <label class="chk-row">
+              <input type="checkbox" id="allCaps"> Convertir todo a MAYÚSCULAS BOLD
+            </label>
+          </div>
+        </div>
+
+        <!-- PANE 3: STYLE / BRAND -->
+        <div class="subpane" id="pane-style">
+          <div class="box">
+            <div class="lbl"><span>Logo y Marca de Agua</span></div>
+            <div class="row-2">
+              <div>
+                <span class="micro-lbl">Logo en cabecera</span>
+                <select id="logoStyle">
+                  <option value="nc">NC (azul y rojo)</option>
+                  <option value="dot_nc">● NC (con punto rojo)</option>
+                  <option value="custom">Subir mi PNG</option>
+                  <option value="none">Sin logo</option>
+                </select>
+              </div>
+              <div>
+                <span class="micro-lbl">Posición Logo</span>
+                <select id="logoPos">
+                  <option value="tl">Arriba Izquierda</option>
+                  <option value="tr">Arriba Derecha</option>
+                  <option value="bl">Abajo Izquierda</option>
+                </select>
+              </div>
+            </div>
+            <div id="customLogoWrap" class="hidden">
+              <button class="btn btn-ghost btn-sm" id="btnPickCustomLogo" type="button" style="width:100%;">📁 Cargar logo PNG</button>
+              <input type="file" id="inputCustomLogo" accept="image/*" class="hidden">
+            </div>
+            <div class="range-row">
+              <span class="r-lbl">Tamaño Logo</span>
+              <input type="range" id="logoScale" min="60" max="240" value="180">
+              <span class="r-val" id="logoScaleVal">180px</span>
+            </div>
+            <label class="chk-row">
+              <input type="checkbox" id="bgWatermark" checked> Marca de agua gigante <strong>NC</strong> detrás del texto
+            </label>
+            <div class="range-row">
+              <span class="r-lbl">Opac. marca</span>
+              <input type="range" id="wmOpacity" min="5" max="45" value="22">
+              <span class="r-val" id="wmOpacityVal">22%</span>
+            </div>
+          </div>
+
+          <div class="box">
+            <div class="lbl"><span>Panel Inferior &amp; Marco</span></div>
+            <div class="range-row">
+              <span class="r-lbl">Proporción</span>
+              <input type="range" id="splitRatio" min="42" max="66" value="50">
+              <span class="r-val" id="splitRatioVal">50%</span>
+            </div>
+            <div class="row-2">
+              <label class="chk-row"><input type="checkbox" id="showTriangle" checked> Triángulo azul 45°</label>
+              <label class="chk-row"><input type="checkbox" id="showLBorder"> Borde L azul (TN)</label>
+            </div>
+            <div class="row-2">
+              <label class="chk-row"><input type="checkbox" id="showDivider" checked> Línea bitono abajo</label>
+              <label class="chk-row"><input type="checkbox" id="showSatirePill"> Sello “HUMOR · SÁTIRA”</label>
+            </div>
+            <div class="row-2" style="align-items:center;">
+              <div style="display:flex; align-items:center; gap:7px;">
+                <input type="color" id="panelColor" value="#030A1C">
+                <span style="font-size:11.5px;">Fondo panel</span>
+              </div>
+              <div style="display:flex; align-items:center; gap:7px;">
+                <input type="color" id="accentColor" value="#148BFF">
+                <span style="font-size:11.5px;">Acento</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      <!-- RIGHT STAGE -->
+      <div class="stage">
+        <div class="stage-bar">
+          <span id="stageHint">💡 Arrastrá las capas en la vista previa · <strong>Ctrl+V</strong> pega imágenes</span>
+          <button class="btn btn-ghost btn-sm" id="btnDeselect" type="button">Quitar selección</button>
+        </div>
+
+        <div class="canvas-shell">
+          <canvas id="studioCanvas" class="preview-canvas" width="1080" height="1350"></canvas>
+        </div>
+
+        <!-- VIDEO TRANSPORT BAR -->
+        <div class="video-transport hidden" id="videoTransport">
+          <button class="btn btn-ghost btn-sm" id="btnPlayPause" type="button">▶ Reproducir</button>
+          <input type="range" id="vidScrub" min="0" max="100" step="0.1" value="0" style="flex:1; accent-color:#FF3D36;">
+          <span id="vidTimeText" style="font-variant-numeric:tabular-nums; min-width:74px; text-align:right; color:#CBD5E1;">0.0s / 0.0s</span>
+        </div>
+
+        <!-- IMAGE ACTION BUTTONS -->
+        <div class="action-bar" id="imageActionBar">
+          <button class="btn btn-primary" id="btnDownloadImg" type="button" style="padding:11px;">⬇ Descargar PNG</button>
+          <button class="btn btn-green" id="btnSaveImgGallery" type="button" style="padding:11px;">☁️ Guardar en Galería</button>
+        </div>
+
+        <!-- VIDEO ACTION BUTTON -->
+        <div class="action-bar hidden" id="videoActionBar" style="grid-template-columns:1fr;">
+          <button class="btn btn-red" id="btnRenderVideo" type="button" style="padding:12px; font-size:14px;">🎬 Renderizar Video MP4 en el Servidor</button>
+        </div>
+
+        <!-- RENDER RESULT BANNER -->
+        <div class="render-box hidden" id="renderResultBox">
+          <div>
+            <strong style="color:#34D399; font-size:13px;">✅ Video MP4 listo</strong>
+            <div id="renderResultMeta" style="font-size:11.5px; color:#CBD5E1;"></div>
+          </div>
+          <div style="display:flex; gap:7px;">
+            <a class="btn btn-green btn-sm" id="renderDownloadLink" href="#" download>⬇ Descargar MP4</a>
+            <button class="btn btn-ghost btn-sm" id="btnGoGalleryAfterRender" type="button">Ver en Galería</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ========== SECTION 3: GALLERY ========== -->
+    <section id="secGallery" class="hidden">
+      <div class="gallery-header">
+        <div>
+          <h2 style="font-size:18px; font-weight:900; color:#FFF;">📂 Galería de Publicaciones Exportadas</h2>
+          <p id="galleryStats" style="font-size:12px; color:var(--muted); margin-top:2px;">Cargando historial…</p>
+        </div>
+        <div style="display:flex; gap:7px; flex-wrap:wrap;">
+          <button class="btn btn-ghost btn-sm gal-filter active" data-filter="all">Todos</button>
+          <button class="btn btn-ghost btn-sm gal-filter" data-filter="image">🖼️ Imágenes</button>
+          <button class="btn btn-ghost btn-sm gal-filter" data-filter="video">🎬 Videos</button>
+          <button class="btn btn-primary btn-sm" id="btnRefreshGallery">↻ Actualizar</button>
+        </div>
+      </div>
+      <div class="gallery-grid" id="galleryGrid"></div>
+    </section>
+  </main>
+</div>
+
+<!-- Preview Modal for Gallery items -->
+<div class="modal-backdrop hidden" id="previewModal">
+  <div class="modal-card">
+    <div style="display:flex; justify-content:space-between; align-items:center;">
+      <strong id="modalTitle" style="font-size:14px; color:#FFF;">Vista previa</strong>
+      <button class="btn btn-ghost btn-sm" id="btnCloseModal">✕ Cerrar</button>
+    </div>
+    <div id="modalBody"></div>
+    <div style="display:flex; justify-content:flex-end; gap:8px;">
+      <a class="btn btn-primary btn-sm" id="modalDownload" href="#" download>⬇ Descargar archivo</a>
+    </div>
+  </div>
+</div>
+
+<!-- Hidden video element for live canvas preview -->
+<video id="sourceVideo" playsinline muted crossOrigin="anonymous" class="hidden"></video>
+<div class="toast" id="toast"></div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>
